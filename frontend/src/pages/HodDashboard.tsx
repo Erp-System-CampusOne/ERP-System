@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { motion, useReducedMotion } from 'motion/react';
+import { toast } from 'sonner';
 import {
   Users, GraduationCap, BookOpen, Calendar,
   FileCheck, Plus, Search, CheckCircle2,
@@ -25,13 +26,19 @@ import {
   useDocumentMutations,
   useTimetableMutations
 } from '@/features/admin/hooks';
-import { apiConfig } from '@/api/apiCall';
+import { getTimetables } from '@/api/apiCall';
 import { useAuth } from '@/contexts/AuthContext';
 import { AddStudentDialog } from '@/components/shared/AddStudentDialog';
 import { AddStaffDialog } from '@/components/shared/AddStaffDialog';
 import { AssignExaminerDialog } from '@/components/shared/AssignExaminerDialog';
 import { Course, Faculty, Student } from '@/api/apiInterface';
 import { cn } from '@/lib/utils';
+import {
+  countTimetableConflicts,
+  exportTimetableCsv,
+  extractApiErrorMessage,
+  resolveCourseFacultyId,
+} from '@/lib/timetableUtils';
 
 const container = {
   hidden: {},
@@ -221,44 +228,59 @@ export default function HodDashboard() {
   const [isDeletingLecture, setIsDeletingLecture] = useState<boolean>(false);
 
   // Fetch timetable entries for selected dept, semester, section
-  const fetchTimetable = async () => {
-    if (!deptName) return;
+  const activeDeptName = activeDepartment?.name || '';
+  const fetchTimetable = useCallback(async () => {
+    if (!activeDeptName) return;
     try {
-      const res = await fetch(
-        `${apiConfig.baseUrl}/academics/timetable?department=${encodeURIComponent(deptName)}&semester=${timetableSemester}&section=${timetableSection}`,
-        { headers: { 'Content-Type': 'application/json', ...apiConfig.headers } }
-      );
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data.entries)) {
-          // Normalize entries so courseId and facultyId are always resolved even if loaded from older/legacy records
-          const resolved = data.entries.map((entry: any) => {
-            const courseId = entry.courseId || deptCourses.find(c => c.code === entry.subjectCode || c.name === entry.subjectName)?.id || '';
-            const facultyId = entry.facultyId || (courseId ? (deptCourses.find(c => c.id === courseId) as any)?.facultyId : '') || deptFaculty.find((f: any) => f.user?.name === entry.facultyName || f.id === entry.facultyId)?.id || '';
-            return {
-              ...entry,
-              courseId,
-              facultyId
-            };
-          });
-          setTimetableEntries(resolved);
-        }
+      const data = await getTimetables({
+        department: activeDeptName,
+        semester: timetableSemester,
+        section: timetableSection,
+      });
+      if (Array.isArray(data?.entries)) {
+        const resolved = data.entries.map((entry: any) => {
+          const courseId = entry.courseId || deptCourses.find(c => c.code === entry.subjectCode || c.name === entry.subjectName)?.id || '';
+          const facultyId = entry.facultyId || (courseId ? (deptCourses.find(c => c.id === courseId) as any)?.facultyId : '') || deptFaculty.find((f: any) => f.user?.name === entry.facultyName || f.id === entry.facultyId)?.id || '';
+          return {
+            ...entry,
+            courseId,
+            facultyId
+          };
+        });
+        setTimetableEntries(resolved);
       }
     } catch (e) {
       console.error('Failed to load timetable:', e);
     }
-  };
+  }, [activeDeptName, timetableSemester, timetableSection, deptCourses, deptFaculty]);
 
   useEffect(() => {
-    fetchTimetable();
-  }, [deptName, timetableSemester, timetableSection]);
+    if (!activeDeptName) return;
+    let cancelled = false;
+    getTimetables({
+      department: activeDeptName,
+      semester: timetableSemester,
+      section: timetableSection,
+    })
+      .then((data) => {
+        if (!cancelled && Array.isArray(data?.entries)) {
+          setTimetableEntries(data.entries);
+        }
+      })
+      .catch((e) => {
+        if (!cancelled) console.error('Failed to load timetable:', e);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeDeptName, timetableSemester, timetableSection]);
 
   const handleAddPeriod = (e: React.FormEvent) => {
     e.preventDefault();
     const crs = deptCourses.find(c => c.id === periodForm.courseId);
     const fac = deptFaculty.find(f => f.id === periodForm.facultyId);
     if (!crs || !fac) {
-      alert('Please select both a course and faculty member');
+      toast.error('Please select both a course and faculty member');
       return;
     }
 
@@ -269,7 +291,7 @@ export default function HodDashboard() {
       period: Number(periodForm.period),
       courseId: crs.id,
       facultyId: fac.id,
-      roomNumber: periodForm.roomNumber || 'LH-101',
+      roomNumber: periodForm.roomNumber.trim() || 'LH-101',
       subjectCode: crs.code,
       subjectName: crs.name,
       facultyName: (fac as any).user?.name || fac.id,
@@ -279,13 +301,17 @@ export default function HodDashboard() {
     };
 
     setTimetableEntries(prev => [
-      ...prev.filter(entry => !(entry.dayOfWeek.toLowerCase() === periodForm.dayOfWeek.toLowerCase() && Number(entry.period) === Number(periodForm.period))),
+      ...prev.filter(entry => !(entry.dayOfWeek?.toLowerCase() === periodForm.dayOfWeek.toLowerCase() && Number(entry.period) === Number(periodForm.period))),
       newEntry
     ]);
     setShowAddPeriodModal(false);
   };
 
   const handleSaveTimetable = async () => {
+    if (!activeDeptName) {
+      toast.error('Department details are still loading');
+      return;
+    }
     try {
       // Ensure all entries have resolved courseId and facultyId before validation and save
       const entriesToSave = timetableEntries.map(entry => {
@@ -301,7 +327,7 @@ export default function HodDashboard() {
       // Validate that each entry has a course and faculty assigned
       const invalidEntry = entriesToSave.find(entry => !entry.courseId || !entry.facultyId);
       if (invalidEntry) {
-        alert(`Cannot save timetable: The lecture on ${invalidEntry.dayOfWeek} Period ${invalidEntry.period} is missing a course or faculty assignment.`);
+        toast.error(`Cannot save timetable: The lecture on ${invalidEntry.dayOfWeek} Period ${invalidEntry.period} is missing a course or faculty assignment.`);
         return;
       }
 
@@ -310,7 +336,7 @@ export default function HodDashboard() {
       for (const entry of entriesToSave) {
         const key = `${entry.dayOfWeek.toLowerCase()}_${entry.period}`;
         if (slotSet.has(key)) {
-          alert(`Cannot save timetable: Duplicate lecture found for ${entry.dayOfWeek} Period ${entry.period}. Each period can only have one lecture.`);
+          toast.error(`Cannot save timetable: Duplicate lecture found for ${entry.dayOfWeek} Period ${entry.period}. Each period can only have one lecture.`);
           return;
         }
         slotSet.add(key);
@@ -323,32 +349,28 @@ export default function HodDashboard() {
         if (room) {
           const key = `${entry.dayOfWeek.toLowerCase()}_${entry.period}_${room}`;
           if (roomSet.has(key)) {
-            alert(`Cannot save timetable: Room ${entry.roomNumber} is assigned to multiple lectures on ${entry.dayOfWeek} Period ${entry.period}.`);
+            toast.error(`Cannot save timetable: Room ${entry.roomNumber} is assigned to multiple lectures on ${entry.dayOfWeek} Period ${entry.period}.`);
             return;
           }
           roomSet.add(key);
         }
       }
 
-      await timetableMutations.save.mutateAsync({
-        department: deptName,
+      const result = await timetableMutations.save.mutateAsync({
+        department: activeDeptName,
         semester: timetableSemester,
         section: timetableSection,
         entries: entriesToSave
       });
-      alert('Department Timetable saved successfully!');
-      await fetchTimetable();
+      if (Array.isArray(result?.entries)) {
+        setTimetableEntries(result.entries);
+      } else {
+        await fetchTimetable();
+      }
+      toast.success(result?.message || 'Department Timetable saved successfully!');
     } catch (e: any) {
       console.error('Failed to save timetable:', e);
-      let msg = e?.message || 'Failed to save timetable';
-      try {
-        const jsonMatch = msg.match(/\{[\s\S]*\}/);
-        if (jsonMatch) {
-          const parsed = JSON.parse(jsonMatch[0]);
-          if (parsed.message) msg = parsed.message;
-        }
-      } catch {}
-      alert(msg);
+      toast.error(extractApiErrorMessage(e, 'Failed to save timetable'));
     }
   };
 
@@ -364,15 +386,14 @@ export default function HodDashboard() {
           if (deletingLecture.id && entry.id) {
             return entry.id !== deletingLecture.id;
           }
-          return !(entry.dayOfWeek === deletingLecture.dayOfWeek && entry.period === deletingLecture.period);
+          return !(entry.dayOfWeek?.toLowerCase() === deletingLecture.dayOfWeek?.toLowerCase() && Number(entry.period) === Number(deletingLecture.period));
         })
       );
-      alert(`Lecture "${deletingLecture.subjectCode || deletingLecture.subjectName}" (${deletingLecture.dayOfWeek} Period ${deletingLecture.period}) deleted successfully.`);
+      toast.success(`Lecture "${deletingLecture.subjectCode || deletingLecture.subjectName}" (${deletingLecture.dayOfWeek} Period ${deletingLecture.period}) deleted successfully.`);
       setDeletingLecture(null);
-      await fetchTimetable();
     } catch (err: any) {
       console.error('Failed to delete lecture:', err);
-      alert(err?.message || 'Failed to delete lecture from timetable');
+      toast.error(extractApiErrorMessage(err, 'Failed to delete lecture from timetable'));
     } finally {
       setIsDeletingLecture(false);
     }
@@ -1308,10 +1329,14 @@ export default function HodDashboard() {
                       variant="outline"
                       size="sm"
                       onClick={() => {
-                        window.open(
-                          `${apiConfig.baseUrl}/academics/timetable/export?department=${encodeURIComponent(deptName)}&semester=${timetableSemester}&section=${timetableSection}`,
-                          '_blank'
-                        );
+                        if (!activeDeptName) return;
+                        exportTimetableCsv({
+                          department: activeDeptName,
+                          semester: timetableSemester,
+                          section: timetableSection,
+                        }).catch((err) => {
+                          toast.error(extractApiErrorMessage(err, 'Failed to export timetable CSV'));
+                        });
                       }}
                     >
                       <Download className="w-4 h-4 mr-1" /> Export CSV
@@ -1408,7 +1433,9 @@ export default function HodDashboard() {
                     </div>
                     <div>
                       <p className="text-xs text-muted-foreground font-medium">Schedule Conflicts</p>
-                      <p className="font-display text-xl font-bold text-foreground">0 Conflicts</p>
+                      <p className="font-display text-xl font-bold text-foreground">
+                        {countTimetableConflicts(timetableEntries)} Conflicts
+                      </p>
                     </div>
                   </div>
                   <div className="p-3.5 rounded-xl border-2 border-border/60 bg-muted/20 flex items-center gap-3">
@@ -1454,7 +1481,7 @@ export default function HodDashboard() {
                           </td>
                           {TIME_SLOTS.map(slot => {
                             const entry = timetableEntries.find(
-                              e => e.dayOfWeek === day && e.period === slot.period
+                              e => e.dayOfWeek?.toLowerCase() === day.toLowerCase() && Number(e.period) === slot.period
                             );
                             return (
                               <td key={slot.period} className="p-2 text-center align-top border-l border-border/40">
@@ -1893,9 +1920,7 @@ export default function HodDashboard() {
                   onChange={(e) => {
                     const cId = e.target.value;
                     const matchedCourse = deptCourses.find(c => c.id === cId);
-                    const courseFacId = (matchedCourse as any)?.facultyId || '';
-                    const isCourseFacValid = courseFacId ? deptFaculty.some((f: any) => f.id === courseFacId) : false;
-                    const matchedFacId = isCourseFacValid ? courseFacId : (periodForm.facultyId || '');
+                    const matchedFacId = resolveCourseFacultyId(matchedCourse, deptFaculty, periodForm.facultyId || '');
                     setPeriodForm({
                       ...periodForm,
                       courseId: cId,

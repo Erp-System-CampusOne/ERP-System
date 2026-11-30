@@ -245,11 +245,17 @@ export function useTimetableMutations() {
   return {
     save: useMutation({
       mutationFn: saveTimetable,
-      onSuccess: () => queryClient.invalidateQueries({ queryKey: ['admin', 'timetables'] }),
+      onSuccess: () => {
+        queryClient.invalidateQueries({ queryKey: ['admin', 'timetables'] });
+        queryClient.invalidateQueries({ queryKey: ['student', 'timetable'] });
+      },
     }),
     deleteEntry: useMutation({
       mutationFn: deleteTimetableEntry,
-      onSuccess: () => queryClient.invalidateQueries({ queryKey: ['admin', 'timetables'] }),
+      onSuccess: () => {
+        queryClient.invalidateQueries({ queryKey: ['admin', 'timetables'] });
+        queryClient.invalidateQueries({ queryKey: ['student', 'timetable'] });
+      },
     }),
   };
 }
