@@ -214,6 +214,10 @@ export interface DepartmentInput {
 export interface TimetableEntry {
   id?: string;
   courseId?: string;
+  facultyId?: string;
+  departmentId?: string;
+  semester?: number;
+  section?: string;
   dayOfWeek: 'Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday' | 'Saturday';
   period: number;
   timeSlot: string;
