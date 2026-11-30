@@ -12,10 +12,12 @@
     "lint": "npm run lint --workspaces --if-present",
     "install:all": "npm install"
   },
-  "dependencies": {
-    "vercel": "^59.3.0"
+  "devDependencies": {
+    "typescript": "^5.9.3"
   },
   "overrides": {
-    "rollup": "npm:@rollup/wasm-node@latest"
+    "effect": "^3.22.5",
+    "minimatch": "^11.0.9",
+    "typescript": "$typescript"
   }
 }
