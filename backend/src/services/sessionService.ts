@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import prisma from '../config/db';
-import { AuthSession } from '@prisma/client';
+import { AuthSession, Prisma } from '@prisma/client';
 
 export interface SessionMetadata {
   ipAddress?: string;
@@ -122,11 +122,13 @@ export async function revokeSession(
  */
 export async function revokeAllUserSessions(
   userId: string,
-  reason: string = 'admin_forced'
+  reason: string = 'admin_forced',
+  tx?: Prisma.TransactionClient
 ): Promise<number> {
   if (!userId) return 0;
 
-  const result = await prisma.authSession.updateMany({
+  const client = tx ?? prisma;
+  const result = await client.authSession.updateMany({
     where: { userId, isActive: true },
     data: {
       isActive: false,

@@ -21,6 +21,7 @@ const pageNames: Record<string, string> = {
   '/library/catalog': 'Book catalog', '/library/circulation': 'Circulation desk', '/library/fines': 'Fine management',
   '/analytics': 'Analytics overview', '/analytics/academic-performance': 'Academic performance',
   '/analytics/placement': 'Placement analytics', '/analytics/financial-health': 'Financial health',
+  '/settings': 'Account Settings', '/password-reset-requests': 'Password Reset Approvals',
 };
 
 export function SeoManager() {
