@@ -6,23 +6,38 @@ export const getTimetables = async (req: Request, res: Response) => {
     const { section, semester, department, facultyId } = req.query;
 
     const whereClause: any = {};
-    if (section) whereClause.section = section as string;
-    if (semester) whereClause.semester = parseInt(semester as string);
-    if (facultyId) whereClause.facultyId = facultyId as string;
+    if (section) whereClause.section = String(section).trim();
+
+    let parsedSemester: number | undefined;
+    if (semester !== undefined && semester !== '') {
+      parsedSemester = Number(semester);
+      if (!Number.isInteger(parsedSemester) || parsedSemester < 1 || parsedSemester > 12) {
+        return res.status(400).json({ success: false, message: 'Invalid semester filter' });
+      }
+      whereClause.semester = parsedSemester;
+    }
+
+    if (facultyId) whereClause.facultyId = String(facultyId).trim();
 
     if (department) {
+      const deptStr = String(department).trim();
       const dept = await prisma.department.findFirst({
         where: {
           OR: [
-            { id: department as string },
-            { name: { equals: department as string, mode: 'insensitive' } },
-            { code: { equals: department as string, mode: 'insensitive' } },
+            { id: deptStr },
+            { name: { equals: deptStr, mode: 'insensitive' } },
+            { code: { equals: deptStr, mode: 'insensitive' } },
           ]
         }
       });
-      if (dept) {
-        whereClause.departmentId = dept.id;
+      if (!dept) {
+        return res.json({
+          section: (section as string) || 'A',
+          semester: parsedSemester ?? 1,
+          entries: []
+        });
       }
+      whereClause.departmentId = dept.id;
     }
 
     const entries = await prisma.timetableEntry.findMany({
@@ -45,11 +60,12 @@ export const getTimetables = async (req: Request, res: Response) => {
       roomNumber: e.roomNumber,
       section: e.section,
       semester: e.semester,
+      courseId: e.courseId,
     }));
 
     res.json({
       section: (section as string) || (entries[0]?.section ?? 'A'),
-      semester: semester ? parseInt(semester as string) : (entries[0]?.semester ?? 1),
+      semester: parsedSemester ?? (entries[0]?.semester ?? 1),
       entries: formatted
     });
   } catch (error) {
@@ -100,6 +116,7 @@ export const generateTimetable = async (req: Request, res: Response) => {
       roomNumber: e.roomNumber,
       section: e.section,
       semester: e.semester,
+      courseId: e.courseId,
     }));
 
     res.json({
