@@ -6,6 +6,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { AppLayout } from '@/components/shared/AppLayout';
 import { getDashboardPath } from '@/lib/dashboardRoutes';
 import { isApproverUser } from '@/lib/approver';
+import { getUserRoles, hasAnyRole, matchesRoutePrefix, ROUTE_PERMISSIONS } from '@/lib/rbac';
 
 interface ProtectedRouteProps {
   children: ReactNode;
@@ -28,43 +29,27 @@ export function ProtectedRoute({ children }: ProtectedRouteProps) {
   }
 
   const userRole = (role || user?.role || '').toLowerCase();
-  const userRoles = (user?.roles || []).map((r: string) => r.toLowerCase());
+  const userRoles = getUserRoles(user, role);
 
-  const isLibraryManagementRoute = location.pathname === '/library' || location.pathname.startsWith('/library/');
-  if (isLibraryManagementRoute && userRole !== 'librarian' && userRole !== 'admin' && !userRoles.includes('admin') && !userRoles.includes('librarian')) {
-    return <Navigate to={getDashboardPath(userRole)} replace />;
-  }
-
-  const isFinanceManagementRoute = location.pathname === '/finance' || location.pathname.startsWith('/finance/');
-  if (isFinanceManagementRoute && userRole !== 'finance_officer' && userRole !== 'admin' && !userRoles.includes('admin') && !userRoles.includes('finance_officer')) {
-    return <Navigate to={getDashboardPath(userRole)} replace />;
-  }
-
-  const isAnalyticsRoute = location.pathname === '/analytics' || location.pathname.startsWith('/analytics/');
-  const isAnalyticsAuthorized = 
-    ['management', 'analytics', 'admin', 'hod', 'director', 'principal'].includes(userRole) ||
-    userRoles.some((r: string) => ['management', 'analytics', 'admin', 'hod', 'director', 'principal'].includes(r));
-  if (isAnalyticsRoute && !isAnalyticsAuthorized) {
-    return <Navigate to={getDashboardPath(userRole)} replace />;
-  }
-
-  const isPasswordResetRequestsRoute = 
-    location.pathname === '/password-reset-requests' || 
-    location.pathname.startsWith('/password-reset-requests/');
-  const isApproverAuthorized = isApproverUser(user, role);
-
-  if (isPasswordResetRequestsRoute && !isApproverAuthorized) {
-    return <Navigate to={getDashboardPath(userRole)} replace />;
-  }
-
-  const isHodRoute = location.pathname === '/hod' || location.pathname.startsWith('/hod');
-  if (isHodRoute && userRole !== 'hod' && userRole !== 'admin' && !userRoles.includes('hod') && !userRoles.includes('admin')) {
-    return <Navigate to={getDashboardPath(userRole)} replace />;
-  }
-
-  const isFacultyRoute = location.pathname === '/faculty' || location.pathname.startsWith('/faculty/');
-  if (isFacultyRoute && (userRole === 'hod' || userRoles.includes('hod'))) {
+  // HODs navigating to faculty portal routes are routed to their unified HOD command center
+  if (matchesRoutePrefix(location.pathname, '/faculty') && userRoles.includes('hod')) {
     return <Navigate to="/hod" replace />;
+  }
+
+  if (
+    matchesRoutePrefix(location.pathname, '/password-reset-requests') &&
+    !isApproverUser(user, role)
+  ) {
+    const fallback = getDashboardPath(userRole);
+    return <Navigate to={fallback !== location.pathname ? fallback : '/login'} replace />;
+  }
+
+  const matchedRule = ROUTE_PERMISSIONS.find((rule) =>
+    matchesRoutePrefix(location.pathname, rule.prefix)
+  );
+  if (matchedRule && !hasAnyRole(user, matchedRule.allowedRoles, role)) {
+    const fallback = getDashboardPath(userRole);
+    return <Navigate to={fallback !== location.pathname ? fallback : '/login'} replace />;
   }
 
   return <AppLayout>{children}</AppLayout>;

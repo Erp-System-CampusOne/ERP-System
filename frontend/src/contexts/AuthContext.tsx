@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode, useCallback } from 'react';
 
 import type { User, LoginUserInput } from '@/api/apiInterface';
+import { AUTH_TOKEN_KEY, AUTH_USER_KEY } from '@/lib/auth';
 import {
   ApiProtocolError,
   loginUser as apiLoginUser,
@@ -33,8 +34,8 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-const TOKEN_KEY = 'campusone_jwt_token';
-const USER_KEY = 'campusone_user';
+const TOKEN_KEY = AUTH_TOKEN_KEY;
+const USER_KEY = AUTH_USER_KEY;
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   // Synchronously restore user and token immediately from localStorage to prevent unexpected redirects on page refresh/direct navigation

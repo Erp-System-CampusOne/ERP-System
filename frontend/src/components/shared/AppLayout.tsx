@@ -1,39 +1,71 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { 
-  BookOpen, Users, Shield, Library, BarChart3, 
-  GraduationCap, Home, Calendar, BookMarked, FileText, 
-  DollarSign, ClipboardList, Settings, LogOut, Menu, X,
-  Bell, Moon, Sun, ChevronDown, FileCheck, ShieldCheck,
-  Pin, AlertTriangle, Loader2, ArrowRight, KeyRound
+import {
+  BookOpen,
+  Users,
+  Shield,
+  Library,
+  BarChart3,
+  GraduationCap,
+  Home,
+  Calendar,
+  BookMarked,
+  FileText,
+  DollarSign,
+  ClipboardList,
+  Settings,
+  LogOut,
+  Menu,
+  X,
+  Bell,
+  Moon,
+  Sun,
+  ChevronDown,
+  FileCheck,
+  ShieldCheck,
+  Pin,
+  AlertTriangle,
+  ArrowRight,
+  KeyRound,
 } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
-import { format } from 'date-fns';
 
 import { useAuth } from '@/contexts/AuthContext';
-import { getNotices, getPendingRecoveryRequestsCount, listRecoveryRequests } from '@/api/apiCall';
-import { Notice, PasswordRecoveryRequestRecord } from '@/api/apiInterface';
-import { cn } from '@/lib/utils';
+import { useTheme } from '@/contexts/ThemeContext';
+import {
+  getNotices,
+  getPendingRecoveryRequestsCount,
+  listRecoveryRequests,
+} from '@/api/apiCall';
+import type { Notice, PasswordRecoveryRequestRecord } from '@/api/apiInterface';
+import { cn, safeFormatDate } from '@/lib/utils';
+import { queryKeys } from '@/lib/queryKeys';
+import { hasAnyRole } from '@/lib/rbac';
 import { isApproverUser } from '@/lib/approver';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
-  DialogDescription,
 } from '@/components/ui/dialog';
-
-function formatDateSafe(dateVal: string | Date | null | undefined, pattern: string, fallback = '—'): string {
-  if (!dateVal) return fallback;
-  try {
-    const d = new Date(dateVal);
-    if (isNaN(d.getTime())) return fallback;
-    return format(d, pattern);
-  } catch {
-    return fallback;
-  }
-}
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { ScrollArea } from '@/components/ui/scroll-area';
+import { Spinner } from '@/components/ui/spinner';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { EmptyState } from '@/components/shared/EmptyState';
+import { ErrorState } from '@/components/shared/ErrorState';
+import { StatusBadge } from '@/components/shared/StatusBadge';
+import { UserAvatar } from '@/components/shared/UserAvatar';
 
 const STUDENT_NAV = [
   { href: '/student', label: 'Dashboard', icon: Home },
@@ -114,7 +146,7 @@ const ROLE_CONFIG: Record<string, { nav: typeof STUDENT_NAV; title: string; colo
   admin: { nav: ADMIN_NAV, title: 'Admin Console', color: 'bg-primary' },
   hod: { nav: HOD_NAV, title: 'HOD Command Center', color: 'bg-primary' },
   finance_officer: { nav: FINANCE_NAV, title: 'Finance Office', color: 'bg-warning' },
-  librarian: { nav: LIBRARY_NAV, title: 'Library System', color: 'bg-destructive' },
+  librarian: { nav: LIBRARY_NAV, title: 'Library System', color: 'bg-primary' },
   management: { nav: MANAGEMENT_NAV, title: 'Analytics', color: 'bg-info' },
   analytics: { nav: ANALYTICS_NAV, title: 'Analytics', color: 'bg-info' },
   examiner: { nav: FACULTY_NAV, title: 'Examiner Portal', color: 'bg-primary' },
@@ -126,82 +158,25 @@ interface AppLayoutProps {
 
 export function AppLayout({ children }: AppLayoutProps) {
   const { user, logout, role } = useAuth();
+  const { isDark, toggleTheme } = useTheme();
   const location = useLocation();
+  const navigate = useNavigate();
+
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-  const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
   const [activeNoticeModal, setActiveNoticeModal] = useState<Notice | null>(null);
+  const [activeNotificationTab, setActiveNotificationTab] = useState<'notices' | 'resets'>('notices');
 
-  const notificationDropdownRef = useRef<HTMLDivElement>(null);
-  const profileDropdownRef = useRef<HTMLDivElement>(null);
-
-  const [isDark, setIsDark] = useState(() => {
-    if (typeof window !== 'undefined') {
-      return localStorage.getItem('theme') === 'dark';
-    }
-    return false;
-  });
-
-  useEffect(() => {
-    if (isDark) {
-      document.documentElement.classList.add('dark');
-      localStorage.setItem('theme', 'dark');
-    } else {
-      document.documentElement.classList.remove('dark');
-      localStorage.setItem('theme', 'light');
-    }
-  }, [isDark]);
-
-  // Close dropdowns on outside click or Escape key
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      const target = e.target as Node;
-      if (
-        notificationDropdownRef.current &&
-        !notificationDropdownRef.current.contains(target)
-      ) {
-        setIsNotificationsOpen(false);
-      }
-      if (
-        profileDropdownRef.current &&
-        !profileDropdownRef.current.contains(target)
-      ) {
-        setIsProfileOpen(false);
-      }
-    };
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setIsNotificationsOpen(false);
-        setIsProfileOpen(false);
-        setIsSidebarOpen(false);
-      }
-    };
-
-    document.addEventListener('mousedown', handleClickOutside);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, []);
-
-  // Fetch real authenticated notices from GET /api/notices filtered by role and department
   const userDept =
     user?.department ||
     user?.studentProfile?.department?.name ||
     user?.facultyProfile?.department?.name;
-  const navigate = useNavigate();
 
   const isApprover = isApproverUser(user, role);
-  const [activeNotificationTab, setActiveNotificationTab] = useState<'notices' | 'resets'>('notices');
+  const isAdminUser = hasAnyRole(user, ['admin', 'super_admin'], role);
 
-  // Pending recovery requests query for authorized approvers
-  const {
-    data: pendingRecoveryData,
-    refetch: refetchPendingRecovery,
-  } = useQuery({
-    queryKey: ['layout', 'pending-recovery-count', role, user?.id],
+  const { data: pendingRecoveryData } = useQuery({
+    queryKey: [...queryKeys.layout.pendingRecoveryCount(), role, user?.id],
     queryFn: async () => {
       try {
         return await getPendingRecoveryRequestsCount();
@@ -214,13 +189,8 @@ export function AppLayout({ children }: AppLayoutProps) {
     staleTime: 5000,
   });
 
-  // Pending recovery requests list for authorized approvers to render inside the notification panel
-  const {
-    data: recoveryRequestsData,
-    isLoading: isRecoveryLoading,
-    refetch: refetchRecoveryRequests,
-  } = useQuery({
-    queryKey: ['layout', 'pending-recovery-requests', role, user?.id],
+  const { data: recoveryRequestsData, isLoading: isRecoveryLoading } = useQuery({
+    queryKey: [...queryKeys.layout.pendingRecoveryRequests(), role, user?.id],
     queryFn: async () => {
       try {
         return await listRecoveryRequests({ status: 'pending_approval' });
@@ -233,10 +203,12 @@ export function AppLayout({ children }: AppLayoutProps) {
     staleTime: 5000,
   });
 
-  const pendingRequests: PasswordRecoveryRequestRecord[] = (isApprover && recoveryRequestsData?.requests) ? recoveryRequestsData.requests : [];
-  const pendingResetCount = (isApprover && pendingRecoveryData?.success)
-    ? Math.max(pendingRecoveryData.count || 0, pendingRequests.length)
-    : pendingRequests.length;
+  const pendingRequests: PasswordRecoveryRequestRecord[] =
+    isApprover && recoveryRequestsData?.requests ? recoveryRequestsData.requests : [];
+  const pendingResetCount =
+    isApprover && pendingRecoveryData?.success
+      ? Math.max(pendingRecoveryData.count || 0, pendingRequests.length)
+      : pendingRequests.length;
 
   const {
     data: notices = [],
@@ -244,19 +216,17 @@ export function AppLayout({ children }: AppLayoutProps) {
     isError: isNoticesError,
     refetch: refetchNotices,
   } = useQuery<Notice[]>({
-    queryKey: ['layout', 'notices', role, userDept],
-    queryFn: async () => {
-      return await getNotices({
-        targetRole: role === 'admin' ? undefined : role,
+    queryKey: queryKeys.layout.notices(role, userDept),
+    queryFn: () =>
+      getNotices({
+        targetRole: isAdminUser ? undefined : role,
         department: userDept || undefined,
-      });
-    },
+      }),
     enabled: !!user,
     staleTime: 60000,
     refetchOnWindowFocus: false,
   });
 
-  // Track read/seen notices per user via localStorage without synchronous effect setState
   const currentUserId = user?.id;
   const [seenOverridesByUser, setSeenOverridesByUser] = useState<Record<string, string[]>>({});
   const seenNoticeIds: string[] = React.useMemo(() => {
@@ -295,20 +265,23 @@ export function AppLayout({ children }: AppLayoutProps) {
   const totalNotices = notices.length;
   const unreadNotices = notices.filter((n) => !seenNoticeIds.includes(n.id));
   const hasUnread = unreadNotices.length > 0;
-  const urgentNotices = unreadNotices.filter((n) => n.isUrgent);
-  const hasUrgent = urgentNotices.length > 0;
+  const hasUrgent = unreadNotices.some((n) => n.isUrgent);
 
   const totalBadgeCount = isApprover
     ? unreadNotices.length + pendingResetCount
     : unreadNotices.length;
 
   const roleKey = (role || user?.role || '').toLowerCase();
-  const config = ROLE_CONFIG[roleKey] || (roleKey === 'principal' || roleKey === 'director' ? ROLE_CONFIG.management : ROLE_CONFIG.student);
+  const config =
+    ROLE_CONFIG[roleKey] ||
+    (roleKey === 'principal' || roleKey === 'director'
+      ? ROLE_CONFIG.management
+      : ROLE_CONFIG.student);
   const navItems = config?.nav || STUDENT_NAV;
 
   const handleLogout = async () => {
     await logout();
-    window.location.href = '/login';
+    navigate('/login', { replace: true });
   };
 
   const isNavItemActive = (itemHref: string) => {
@@ -317,23 +290,22 @@ export function AppLayout({ children }: AppLayoutProps) {
     const currentFullUrl = currentPath + currentSearch;
 
     if (currentFullUrl === itemHref) return true;
-
-    if (itemHref.includes('?')) {
-      return currentFullUrl === itemHref;
-    }
-
+    if (itemHref.includes('?')) return currentFullUrl === itemHref;
     if (currentSearch && currentSearch !== '' && currentSearch !== '?tab=overview') {
       return false;
     }
-
     if (currentPath === itemHref) return true;
 
-    const dashboardRoots = ['/admin', '/student', '/faculty', '/hod', '/finance', '/library', '/analytics'];
-    if (!dashboardRoots.includes(itemHref) && currentPath.startsWith(itemHref + '/')) {
-      return true;
-    }
-
-    return false;
+    const dashboardRoots = [
+      '/admin',
+      '/student',
+      '/faculty',
+      '/hod',
+      '/finance',
+      '/library',
+      '/analytics',
+    ];
+    return !dashboardRoots.includes(itemHref) && currentPath.startsWith(`${itemHref}/`);
   };
 
   return (
@@ -341,7 +313,7 @@ export function AppLayout({ children }: AppLayoutProps) {
       <header className="sticky top-0 z-50 w-full border-b-2 border-border bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80">
         <div className="flex h-16 items-center px-4 md:px-6">
           <Link to="/" className="flex items-center gap-3 mr-6">
-            <div className={`p-2 rounded-lg ${config?.color || 'bg-primary'} text-background`}>
+            <div className="p-2 rounded-lg bg-primary text-primary-foreground">
               <BookOpen className="w-5 h-5" />
             </div>
             <span className="font-display text-xl font-bold hidden sm:inline-block">
@@ -353,225 +325,212 @@ export function AppLayout({ children }: AppLayoutProps) {
             {navItems.map((item) => {
               const isActive = isNavItemActive(item.href);
               return (
-                <Link
-                  key={item.href}
-                  to={item.href}
-                  title={item.label}
-                  className={cn(
-                    "group flex items-center gap-0 px-2.5 py-2 rounded-lg text-sm font-medium transition-all duration-200 overflow-hidden shrink-0",
-                    isActive
-                      ? "bg-primary/10 text-primary font-semibold"
-                      : "text-muted-foreground hover:text-foreground hover:bg-muted"
-                  )}
-                >
-                  <item.icon className="w-4 h-4 shrink-0" />
-                  <span
-                    className={cn(
-                      "overflow-hidden whitespace-nowrap transition-all duration-200 ease-in-out",
-                      isActive
-                        ? "max-w-[160px] ml-1.5 opacity-100"
-                        : "max-w-0 group-hover:max-w-[140px] group-hover:ml-1.5 opacity-0 group-hover:opacity-100"
-                    )}
-                  >
-                    {item.label}
-                  </span>
-                </Link>
+                <Tooltip key={item.href}>
+                  <TooltipTrigger asChild>
+                    <Link
+                      to={item.href}
+                      aria-label={item.label}
+                      className={cn(
+                        'group flex items-center gap-0 px-2.5 py-2 rounded-lg text-sm font-medium transition-all duration-200 overflow-hidden shrink-0',
+                        isActive
+                          ? 'bg-primary/10 text-primary font-semibold'
+                          : 'text-muted-foreground hover:text-foreground hover:bg-muted'
+                      )}
+                    >
+                      <item.icon className="w-4 h-4 shrink-0" />
+                      <span
+                        className={cn(
+                          'overflow-hidden whitespace-nowrap transition-all duration-200 ease-in-out',
+                          isActive
+                            ? 'max-w-[160px] ml-1.5 opacity-100'
+                            : 'max-w-0 group-hover:max-w-[140px] group-hover:ml-1.5 opacity-0 group-hover:opacity-100'
+                        )}
+                      >
+                        {item.label}
+                      </span>
+                    </Link>
+                  </TooltipTrigger>
+                  <TooltipContent>{item.label}</TooltipContent>
+                </Tooltip>
               );
             })}
           </nav>
 
           <div className="flex items-center gap-2 ml-auto">
-            {/* Notification Bell Dropdown */}
-            <div className="relative" ref={notificationDropdownRef}>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="shrink-0 relative"
-                onClick={() => {
-                  const willOpen = !isNotificationsOpen;
-                  setIsNotificationsOpen(willOpen);
-                  setIsProfileOpen(false);
-                  if (willOpen && isApprover && pendingResetCount > 0 && unreadNotices.length === 0) {
-                    setActiveNotificationTab('resets');
-                  }
-                }}
-                aria-label={`Notifications${totalBadgeCount > 0 ? ` (${totalBadgeCount} unread)` : ''}`}
-                aria-expanded={isNotificationsOpen}
-              >
-                <Bell className="w-5 h-5" />
-                {totalBadgeCount > 0 ? (
-                  <span
-                    className={cn(
-                      "absolute -top-1 -right-1 flex items-center justify-center min-w-4 h-4 px-1 rounded-full text-[10px] font-bold shadow-sm",
-                      hasUrgent || (isApprover && pendingResetCount > 0)
-                        ? "bg-destructive text-destructive-foreground animate-pulse"
-                        : "bg-primary text-primary-foreground"
-                    )}
-                  >
-                    {totalBadgeCount > 99 ? '99+' : totalBadgeCount}
-                  </span>
-                ) : (
-                  totalNotices > 0 && hasUnread && (
+            {/* Notification Bell Popover */}
+            <Popover
+              open={isNotificationsOpen}
+              onOpenChange={(open) => {
+                setIsNotificationsOpen(open);
+                if (open && isApprover && pendingResetCount > 0 && unreadNotices.length === 0) {
+                  setActiveNotificationTab('resets');
+                }
+              }}
+            >
+              <PopoverTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="shrink-0 relative"
+                  aria-label={`Notifications${totalBadgeCount > 0 ? ` (${totalBadgeCount} unread)` : ''}`}
+                >
+                  <Bell className="w-5 h-5" />
+                  {totalBadgeCount > 0 ? (
                     <span
                       className={cn(
-                        "absolute top-1.5 right-1.5 flex h-2.5 w-2.5",
-                        hasUrgent ? "text-destructive" : "text-primary"
+                        'absolute -top-1 -right-1 flex items-center justify-center min-w-4 h-4 px-1 rounded-full text-[10px] font-bold shadow-sm',
+                        hasUrgent || (isApprover && pendingResetCount > 0)
+                          ? 'bg-destructive text-destructive-foreground animate-pulse'
+                          : 'bg-primary text-primary-foreground'
                       )}
                     >
-                      {hasUrgent && (
-                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-destructive opacity-75" />
-                      )}
-                      <span
-                        className={cn(
-                          "relative inline-flex rounded-full h-2.5 w-2.5",
-                          hasUrgent ? "bg-destructive" : "bg-primary"
-                        )}
-                      />
+                      {totalBadgeCount > 99 ? '99+' : totalBadgeCount}
                     </span>
-                  )
-                )}
-              </Button>
+                  ) : (
+                    totalNotices > 0 &&
+                    hasUnread && (
+                      <span className="absolute top-1.5 right-1.5 flex h-2.5 w-2.5">
+                        {hasUrgent && (
+                          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-destructive opacity-75" />
+                        )}
+                        <span
+                          className={cn(
+                            'relative inline-flex rounded-full h-2.5 w-2.5',
+                            hasUrgent ? 'bg-destructive' : 'bg-primary'
+                          )}
+                        />
+                      </span>
+                    )
+                  )}
+                </Button>
+              </PopoverTrigger>
 
-              {isNotificationsOpen && (
-                <div
-                  className="absolute right-0 top-full mt-2 w-80 sm:w-96 rounded-xl border-2 border-border bg-popover shadow-xl z-50 overflow-hidden flex flex-col"
-                  role="region"
-                  aria-label="Notifications Panel"
-                >
-                  {/* Panel Header */}
-                  <div className="px-4 py-3 border-b border-border flex items-center justify-between bg-muted/40">
-                    <div className="flex items-center gap-2">
-                      <Bell className="w-4 h-4 text-primary" />
-                      <h3 className="font-display text-sm font-bold">Notifications</h3>
-                      {totalBadgeCount > 0 ? (
-                        <span className="font-mono text-xs px-1.5 py-0.2 rounded bg-destructive/10 text-destructive border border-destructive/20 font-semibold">
-                          {totalBadgeCount} new
-                        </span>
-                      ) : totalNotices > 0 ? (
-                        <span className="font-mono text-xs px-1.5 py-0.2 rounded bg-muted text-muted-foreground border border-border font-semibold">
-                          {totalNotices}
-                        </span>
-                      ) : null}
-                    </div>
-                    <div className="flex items-center gap-1">
-                      {activeNotificationTab === 'notices' && unreadNotices.length > 0 && (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="h-7 text-[11px] px-2 text-muted-foreground hover:text-foreground"
-                          onClick={markAllAsSeen}
-                        >
-                          Mark all as read
-                        </Button>
-                      )}
+              <PopoverContent className="w-80 sm:w-96 p-0 overflow-hidden flex flex-col">
+                <div className="px-4 py-3 border-b border-border flex items-center justify-between bg-muted/40">
+                  <div className="flex items-center gap-2">
+                    <Bell className="w-4 h-4 text-primary" />
+                    <h3 className="font-display text-sm font-bold">Notifications</h3>
+                    {totalBadgeCount > 0 ? (
+                      <StatusBadge variant="destructive" className="font-mono text-[11px] px-1.5 py-0">
+                        {totalBadgeCount} new
+                      </StatusBadge>
+                    ) : totalNotices > 0 ? (
+                      <StatusBadge variant="muted" className="font-mono text-[11px] px-1.5 py-0">
+                        {totalNotices}
+                      </StatusBadge>
+                    ) : null}
+                  </div>
+                  <div className="flex items-center gap-1">
+                    {activeNotificationTab === 'notices' && unreadNotices.length > 0 && (
                       <Button
                         variant="ghost"
-                        size="icon"
-                        className="h-7 w-7 rounded-full text-muted-foreground hover:text-foreground"
-                        onClick={() => setIsNotificationsOpen(false)}
-                        aria-label="Close notification panel"
+                        size="sm"
+                        className="h-7 text-[11px] px-2 text-muted-foreground hover:text-foreground"
+                        onClick={markAllAsSeen}
                       >
-                        <X className="w-4 h-4" />
+                        Mark all as read
                       </Button>
-                    </div>
+                    )}
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-7 w-7 rounded-full text-muted-foreground hover:text-foreground"
+                      onClick={() => setIsNotificationsOpen(false)}
+                      aria-label="Close notification panel"
+                    >
+                      <X className="w-4 h-4" />
+                    </Button>
                   </div>
+                </div>
 
-                  {/* Tabs for Approvers */}
-                  {isApprover && (
-                    <div className="flex border-b border-border bg-muted/20">
-                      <button
-                        type="button"
-                        onClick={() => setActiveNotificationTab('notices')}
-                        className={cn(
-                          "flex-1 py-2 px-3 text-xs font-semibold flex items-center justify-center gap-1.5 border-b-2 transition-colors",
-                          activeNotificationTab === 'notices'
-                            ? "border-primary text-primary bg-background"
-                            : "border-transparent text-muted-foreground hover:text-foreground"
-                        )}
-                      >
-                        <Bell className="w-3.5 h-3.5" />
-                        Notices
-                        {unreadNotices.length > 0 && (
-                          <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-primary/10 text-primary font-bold">
-                            {unreadNotices.length}
-                          </span>
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setActiveNotificationTab('resets')}
-                        className={cn(
-                          "flex-1 py-2 px-3 text-xs font-semibold flex items-center justify-center gap-1.5 border-b-2 transition-colors",
-                          activeNotificationTab === 'resets'
-                            ? "border-primary text-primary bg-background"
-                            : "border-transparent text-muted-foreground hover:text-foreground"
-                        )}
-                      >
-                        <KeyRound className="w-3.5 h-3.5" />
-                        Reset Requests
-                        {pendingResetCount > 0 && (
-                          <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-destructive text-destructive-foreground font-bold">
-                            {pendingResetCount}
-                          </span>
-                        )}
-                      </button>
-                    </div>
-                  )}
-
-                  {/* Immediate Alert for Approvers with Pending Reset Requests */}
-                  {isApprover && pendingResetCount > 0 && (
-                    <div className="p-3 bg-amber-500/10 border-b border-amber-500/20 flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="p-1 rounded bg-amber-500/20 text-amber-700 dark:text-amber-400 shrink-0">
-                          <KeyRound className="w-3.5 h-3.5" />
+                {isApprover && (
+                  <div className="flex border-b border-border bg-muted/20">
+                    <button
+                      type="button"
+                      onClick={() => setActiveNotificationTab('notices')}
+                      className={cn(
+                        'flex-1 py-2 px-3 text-xs font-semibold flex items-center justify-center gap-1.5 border-b-2 transition-colors',
+                        activeNotificationTab === 'notices'
+                          ? 'border-primary text-primary bg-background'
+                          : 'border-transparent text-muted-foreground hover:text-foreground'
+                      )}
+                    >
+                      <Bell className="w-3.5 h-3.5" />
+                      Notices
+                      {unreadNotices.length > 0 && (
+                        <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-primary/10 text-primary font-bold">
+                          {unreadNotices.length}
                         </span>
-                        <div className="min-w-0">
-                          <p className="text-xs font-semibold text-amber-900 dark:text-amber-200 truncate">
-                            {pendingResetCount} Password Reset Request{pendingResetCount > 1 ? 's' : ''} Pending
-                          </p>
-                          <p className="text-[10px] text-amber-700 dark:text-amber-400">
-                            Awaiting your approval
-                          </p>
-                        </div>
-                      </div>
-                      <Link
-                        to="/password-reset-requests"
-                        onClick={() => {
-                          setIsNotificationsOpen(false);
-                          navigate('/password-reset-requests');
-                        }}
-                        className="text-xs font-semibold text-amber-700 dark:text-amber-300 hover:text-amber-900 dark:hover:text-amber-100 flex items-center gap-1 bg-amber-500/15 hover:bg-amber-500/25 px-2.5 py-1 rounded transition-colors shrink-0"
-                      >
-                        Review <ArrowRight className="w-3 h-3" />
-                      </Link>
-                    </div>
-                  )}
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveNotificationTab('resets')}
+                      className={cn(
+                        'flex-1 py-2 px-3 text-xs font-semibold flex items-center justify-center gap-1.5 border-b-2 transition-colors',
+                        activeNotificationTab === 'resets'
+                          ? 'border-primary text-primary bg-background'
+                          : 'border-transparent text-muted-foreground hover:text-foreground'
+                      )}
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      Reset Requests
+                      {pendingResetCount > 0 && (
+                        <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-destructive text-destructive-foreground font-bold">
+                          {pendingResetCount}
+                        </span>
+                      )}
+                    </button>
+                  </div>
+                )}
 
-                  {/* Panel Body */}
-                  <div className="max-h-80 overflow-y-auto divide-y divide-border/60">
+                {isApprover && pendingResetCount > 0 && (
+                  <div className="p-3 bg-warning/10 border-b border-warning/25 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="p-1 rounded bg-warning/20 text-amber-700 dark:text-amber-400 shrink-0">
+                        <KeyRound className="w-3.5 h-3.5" />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-foreground truncate">
+                          {pendingResetCount} Password Reset Request
+                          {pendingResetCount > 1 ? 's' : ''} Pending
+                        </p>
+                        <p className="text-[10px] text-amber-700 dark:text-amber-400">
+                          Awaiting your approval
+                        </p>
+                      </div>
+                    </div>
+                    <Link
+                      to="/password-reset-requests"
+                      onClick={() => setIsNotificationsOpen(false)}
+                      className="text-xs font-semibold text-amber-700 dark:text-amber-300 flex items-center gap-1 bg-warning/15 hover:bg-warning/25 px-2.5 py-1 rounded transition-colors shrink-0"
+                    >
+                      Review <ArrowRight className="w-3 h-3" />
+                    </Link>
+                  </div>
+                )}
+
+                <ScrollArea className="max-h-80">
+                  <div className="divide-y divide-border/60">
                     {activeNotificationTab === 'resets' && isApprover ? (
                       isRecoveryLoading ? (
                         <div className="py-8 flex flex-col items-center justify-center text-muted-foreground gap-2">
-                          <Loader2 className="w-5 h-5 animate-spin text-primary" />
+                          <Spinner size="md" />
                           <span className="text-xs">Loading reset requests...</span>
                         </div>
                       ) : pendingRequests.length === 0 ? (
-                        <div className="py-8 px-4 text-center space-y-1">
-                          <ShieldCheck className="w-8 h-8 text-muted-foreground/30 mx-auto mb-2" />
-                          <p className="text-sm font-medium text-foreground">No pending requests</p>
-                          <p className="text-xs text-muted-foreground">
-                            All password reset requests in your department have been reviewed.
-                          </p>
-                        </div>
+                        <EmptyState
+                          icon={ShieldCheck}
+                          title="No pending requests"
+                          description="All password reset requests in your department have been reviewed."
+                          className="py-8"
+                        />
                       ) : (
                         pendingRequests.map((req) => (
                           <Link
                             key={req.id}
                             to="/password-reset-requests"
-                            onClick={() => {
-                              setIsNotificationsOpen(false);
-                              navigate('/password-reset-requests');
-                            }}
+                            onClick={() => setIsNotificationsOpen(false)}
                             className="w-full text-left p-3.5 transition-colors hover:bg-muted/60 flex flex-col gap-1.5 group block"
                           >
                             <div className="flex items-center justify-between gap-1">
@@ -579,18 +538,17 @@ export function AppLayout({ children }: AppLayoutProps) {
                                 <KeyRound className="w-3.5 h-3.5 text-primary shrink-0" />
                                 {req.targetUser?.name || 'User'}
                               </span>
-                              <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/20">
-                                Pending
-                              </span>
+                              <StatusBadge status="pending" className="text-[10px] px-1.5 py-0" />
                             </div>
                             <div className="text-[11px] text-muted-foreground flex items-center justify-between">
                               <span>
-                                COID: <span className="font-mono font-medium text-foreground">{req.campusId || req.targetUser?.campusId || 'N/A'}</span>
+                                COID:{' '}
+                                <span className="font-mono font-medium text-foreground">
+                                  {req.campusId || req.targetUser?.campusId || 'N/A'}
+                                </span>
                                 {req.department && ` • ${req.department}`}
                               </span>
-                              <span>
-                                {formatDateSafe(req.createdAt, 'MMM d, h:mm a')}
-                              </span>
+                              <span>{safeFormatDate(req.createdAt, 'MMM d, h:mm a')}</span>
                             </div>
                             <p className="text-xs text-muted-foreground line-clamp-1">
                               Password recovery approval requested. Click to review.
@@ -598,179 +556,149 @@ export function AppLayout({ children }: AppLayoutProps) {
                           </Link>
                         ))
                       )
+                    ) : isNoticesLoading ? (
+                      <div className="py-8 flex flex-col items-center justify-center text-muted-foreground gap-2">
+                        <Spinner size="md" />
+                        <span className="text-xs">Loading notices...</span>
+                      </div>
+                    ) : isNoticesError ? (
+                      <ErrorState
+                        asCard={false}
+                        title="Failed to load notices"
+                        message="Could not fetch latest announcements."
+                        onRetry={() => refetchNotices()}
+                        className="py-6"
+                      />
+                    ) : totalNotices === 0 ? (
+                      <EmptyState
+                        icon={Bell}
+                        title="No notices found"
+                        description="You are up to date. No new announcements for your role."
+                        className="py-8"
+                      />
                     ) : (
-                      // Notices Tab
-                      isNoticesLoading ? (
-                        <div className="py-8 flex flex-col items-center justify-center text-muted-foreground gap-2">
-                          <Loader2 className="w-5 h-5 animate-spin text-primary" />
-                          <span className="text-xs">Loading notices...</span>
-                        </div>
-                      ) : isNoticesError ? (
-                        <div className="py-6 px-4 text-center space-y-2">
-                          <p className="text-xs text-destructive font-medium">Failed to load institutional notices.</p>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            className="h-7 text-xs"
-                            onClick={() => refetchNotices()}
-                          >
-                            Retry
-                          </Button>
-                        </div>
-                      ) : totalNotices === 0 ? (
-                        <div className="py-8 px-4 text-center space-y-1">
-                          <Bell className="w-8 h-8 text-muted-foreground/30 mx-auto mb-2" />
-                          <p className="text-sm font-medium text-foreground">No notices found</p>
-                          <p className="text-xs text-muted-foreground">
-                            You are up to date. No new announcements for your department or role.
-                          </p>
-                        </div>
-                      ) : (
-                        notices.map((notice) => (
-                          <button
-                            key={notice.id}
-                            type="button"
-                            onClick={() => {
-                              markNoticeAsSeen(notice.id);
-                              setActiveNoticeModal(notice);
-                              setIsNotificationsOpen(false);
-                            }}
-                            className={cn(
-                              "w-full text-left p-3.5 transition-colors hover:bg-muted/60 flex flex-col gap-1.5 group",
-                              notice.isUrgent && "bg-destructive/5 hover:bg-destructive/10"
+                      notices.map((notice) => (
+                        <button
+                          key={notice.id}
+                          type="button"
+                          onClick={() => {
+                            markNoticeAsSeen(notice.id);
+                            setActiveNoticeModal(notice);
+                            setIsNotificationsOpen(false);
+                          }}
+                          className={cn(
+                            'w-full text-left p-3.5 transition-colors hover:bg-muted/60 flex flex-col gap-1.5 group',
+                            notice.isUrgent && 'bg-destructive/5 hover:bg-destructive/10'
+                          )}
+                        >
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {notice.isPinned && (
+                              <StatusBadge status="pending" className="text-[10px] px-1.5 py-0">
+                                <Pin className="w-2.5 h-2.5" /> Pinned
+                              </StatusBadge>
                             )}
-                          >
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              {notice.isPinned && (
-                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/20">
-                                  <Pin className="w-2.5 h-2.5" /> Pinned
-                                </span>
-                              )}
-                              {notice.isUrgent && (
-                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-destructive/15 text-destructive border border-destructive/20">
-                                  <AlertTriangle className="w-2.5 h-2.5" /> Urgent
-                                </span>
-                              )}
-                              {notice.category && (
-                                <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-muted text-muted-foreground uppercase tracking-wider">
-                                  {notice.category}
-                                </span>
-                              )}
-                              <span className="text-[11px] text-muted-foreground ml-auto">
-                                {formatDateSafe(notice.publishedAt, 'MMM d')}
-                              </span>
-                            </div>
-
-                            <p className="font-semibold text-xs text-foreground group-hover:text-primary transition-colors line-clamp-1">
-                              {notice.title}
-                            </p>
-
-                            <p className="text-xs text-muted-foreground line-clamp-2 leading-relaxed">
-                              {notice.content}
-                            </p>
-                          </button>
-                        ))
-                      )
+                            {notice.isUrgent && (
+                              <StatusBadge status="urgent" className="text-[10px] px-1.5 py-0">
+                                <AlertTriangle className="w-2.5 h-2.5" /> Urgent
+                              </StatusBadge>
+                            )}
+                            {notice.category && (
+                              <StatusBadge
+                                status={notice.category}
+                                className="text-[10px] px-1.5 py-0 uppercase"
+                              />
+                            )}
+                            <span className="text-[11px] text-muted-foreground ml-auto">
+                              {safeFormatDate(notice.publishedAt, 'MMM d')}
+                            </span>
+                          </div>
+                          <p className="font-semibold text-xs text-foreground group-hover:text-primary transition-colors line-clamp-1">
+                            {notice.title}
+                          </p>
+                          <p className="text-xs text-muted-foreground line-clamp-2 leading-relaxed">
+                            {notice.content}
+                          </p>
+                        </button>
+                      ))
                     )}
                   </div>
+                </ScrollArea>
 
-                  {/* Panel Footer: Role-Authorized Navigation */}
-                  <div className="p-2.5 bg-muted/30 border-t border-border flex items-center justify-between text-xs text-muted-foreground">
-                    {activeNotificationTab === 'resets' && isApprover ? (
-                      <Link
-                        to="/password-reset-requests"
-                        onClick={() => setIsNotificationsOpen(false)}
-                        className="text-primary hover:underline font-semibold flex items-center gap-1 w-full justify-center h-7 text-xs"
-                      >
-                        Open Approval Dashboard ({pendingResetCount}) <ArrowRight className="w-3.5 h-3.5" />
-                      </Link>
-                    ) : role === 'admin' ? (
-                      <Link
-                        to="/admin/notices"
-                        onClick={() => setIsNotificationsOpen(false)}
-                        className="text-primary hover:underline font-semibold flex items-center gap-1 w-full justify-center py-1"
-                      >
-                        Open Notices Manager <ArrowRight className="w-3.5 h-3.5" />
-                      </Link>
-                    ) : (
-                      <span className="text-[11px] text-muted-foreground mx-auto">
-                        Filtered for {config?.title || role}
+                <div className="p-2.5 bg-muted/30 border-t border-border flex items-center justify-between text-xs text-muted-foreground">
+                  {activeNotificationTab === 'resets' && isApprover ? (
+                    <Link
+                      to="/password-reset-requests"
+                      onClick={() => setIsNotificationsOpen(false)}
+                      className="text-primary hover:underline font-semibold flex items-center gap-1 w-full justify-center h-7 text-xs"
+                    >
+                      Open Approval Dashboard ({pendingResetCount}) <ArrowRight className="w-3.5 h-3.5" />
+                    </Link>
+                  ) : isAdminUser ? (
+                    <Link
+                      to="/admin/notices"
+                      onClick={() => setIsNotificationsOpen(false)}
+                      className="text-primary hover:underline font-semibold flex items-center gap-1 w-full justify-center py-1"
+                    >
+                      Open Notices Manager <ArrowRight className="w-3.5 h-3.5" />
+                    </Link>
+                  ) : (
+                    <span className="text-[11px] text-muted-foreground mx-auto">
+                      Filtered for {config?.title || role}
+                    </span>
+                  )}
+                </div>
+              </PopoverContent>
+            </Popover>
+
+            {/* Profile Dropdown Menu */}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="ghost" className="gap-2 hidden sm:flex" aria-label="User profile menu">
+                  <UserAvatar name={user?.name} src={user?.avatarUrl} size="md" />
+                  <span className="font-medium text-sm max-w-[110px] truncate">
+                    {user?.name || 'User'}
+                  </span>
+                  <ChevronDown className="w-4 h-4 text-muted-foreground" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent className="w-60">
+                <DropdownMenuLabel className="font-normal">
+                  <p className="font-semibold text-sm text-foreground truncate">{user?.name}</p>
+                  <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                    {user?.campusId && (
+                      <span className="font-mono text-[11px] font-bold px-1.5 py-0.5 rounded bg-primary/10 text-primary border border-primary/20">
+                        {user.campusId}
                       </span>
                     )}
+                    <p className="text-xs text-muted-foreground truncate">{user?.email}</p>
                   </div>
-                </div>
-              )}
-            </div>
-
-            {/* Profile Dropdown */}
-            <div className="relative" ref={profileDropdownRef}>
-              <Button
-                variant="ghost"
-                className="gap-2 hidden sm:flex"
-                onClick={() => {
-                  setIsProfileOpen(!isProfileOpen);
-                  setIsNotificationsOpen(false);
-                }}
-                aria-expanded={isProfileOpen}
-                aria-label="User profile menu"
-              >
-                <img
-                  src={user?.avatarUrl || `https://api.dicebear.com/9.x/toon-head/svg?seed=${encodeURIComponent(user?.department || user?.name || 'User')}`}
-                  alt="Avatar"
-                  className="w-8 h-8 rounded-full object-cover border-2 border-primary/20"
-                />
-                <span className="font-medium text-sm max-w-[100px] truncate">{user?.name || 'User'}</span>
-                <ChevronDown className="w-4 h-4 text-muted-foreground" />
-              </Button>
-
-              {isProfileOpen && (
-                <div
-                  className="absolute right-0 top-full mt-2 w-60 rounded-xl border-2 border-border bg-popover p-2 shadow-lg z-50"
-                  role="menu"
-                >
-                  <div className="px-3 py-2 border-b border-border mb-2">
-                    <p className="font-medium text-sm truncate">{user?.name}</p>
-                    <div className="flex items-center gap-1.5 mt-1 flex-wrap">
-                      {user?.campusId && (
-                        <span className="font-mono text-[11px] font-bold px-1.5 py-0.5 rounded bg-primary/10 text-primary border border-primary/20">
-                          {user.campusId}
-                        </span>
-                      )}
-                      <p className="text-xs text-muted-foreground truncate">{user?.email}</p>
-                    </div>
-                  </div>
-                  
-                  <button
-                    onClick={() => setIsDark(!isDark)}
-                    className="flex items-center gap-2 w-full px-3 py-2 rounded-lg text-sm hover:bg-muted transition-colors text-left"
-                    role="menuitem"
-                  >
-                    {isDark ? <Sun className="w-4 h-4 text-amber-500" /> : <Moon className="w-4 h-4 text-indigo-400" />}
-                    {isDark ? 'Light Mode' : 'Dark Mode'}
-                  </button>
-
-                  <Link
-                    to="/settings"
-                    onClick={() => setIsProfileOpen(false)}
-                    className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm hover:bg-muted transition-colors"
-                    role="menuitem"
-                  >
+                </DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={toggleTheme}>
+                  {isDark ? (
+                    <Sun className="w-4 h-4 text-amber-500" />
+                  ) : (
+                    <Moon className="w-4 h-4 text-sky-500" />
+                  )}
+                  {isDark ? 'Light Mode' : 'Dark Mode'}
+                </DropdownMenuItem>
+                <DropdownMenuItem asChild>
+                  <Link to="/settings">
                     <Settings className="w-4 h-4" />
                     Settings
                   </Link>
-                  <button
-                    onClick={handleLogout}
-                    className="flex items-center gap-2 w-full px-3 py-2 rounded-lg text-sm text-destructive hover:bg-destructive/10 transition-colors text-left"
-                    role="menuitem"
-                  >
-                    <LogOut className="w-4 h-4" />
-                    Sign out
-                  </button>
-                </div>
-              )}
-            </div>
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  onSelect={handleLogout}
+                  className="text-destructive focus:bg-destructive/10 focus:text-destructive"
+                >
+                  <LogOut className="w-4 h-4" />
+                  Sign out
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
 
-            {/* Mobile Menu Toggle Button */}
             <Button
               variant="ghost"
               size="icon"
@@ -787,14 +715,9 @@ export function AppLayout({ children }: AppLayoutProps) {
         {/* Mobile Navigation Drawer */}
         {isSidebarOpen && (
           <div className="md:hidden border-t-2 border-border bg-background">
-            {/* User Profile summary on mobile */}
             <div className="p-4 border-b border-border bg-muted/20">
               <div className="flex items-center gap-3">
-                <img
-                  src={user?.avatarUrl || `https://api.dicebear.com/9.x/toon-head/svg?seed=${encodeURIComponent(user?.department || user?.name || 'User')}`}
-                  alt="Avatar"
-                  className="w-10 h-10 rounded-full object-cover border-2 border-primary/20"
-                />
+                <UserAvatar name={user?.name} src={user?.avatarUrl} size="lg" />
                 <div className="min-w-0 flex-1">
                   <p className="font-semibold text-sm truncate">{user?.name}</p>
                   <div className="flex items-center gap-1.5 mt-0.5">
@@ -818,10 +741,10 @@ export function AppLayout({ children }: AppLayoutProps) {
                     to={item.href}
                     onClick={() => setIsSidebarOpen(false)}
                     className={cn(
-                      "flex items-center gap-3 px-4 py-3 rounded-lg text-sm font-medium transition-all duration-200",
+                      'flex items-center gap-3 px-4 py-3 rounded-lg text-sm font-medium transition-all duration-200',
                       isActive
-                        ? "bg-primary/10 text-primary font-semibold"
-                        : "text-muted-foreground hover:text-foreground hover:bg-muted"
+                        ? 'bg-primary/10 text-primary font-semibold'
+                        : 'text-muted-foreground hover:text-foreground hover:bg-muted'
                     )}
                   >
                     <item.icon className="w-5 h-5" />
@@ -842,10 +765,14 @@ export function AppLayout({ children }: AppLayoutProps) {
 
                 <button
                   type="button"
-                  onClick={() => setIsDark(!isDark)}
+                  onClick={toggleTheme}
                   className="flex items-center gap-3 w-full px-4 py-3 rounded-lg text-sm font-medium text-muted-foreground hover:text-foreground hover:bg-muted text-left"
                 >
-                  {isDark ? <Sun className="w-5 h-5 text-amber-500" /> : <Moon className="w-5 h-5 text-indigo-400" />}
+                  {isDark ? (
+                    <Sun className="w-5 h-5 text-amber-500" />
+                  ) : (
+                    <Moon className="w-5 h-5 text-sky-500" />
+                  )}
                   {isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
                 </button>
 
@@ -863,39 +790,35 @@ export function AppLayout({ children }: AppLayoutProps) {
         )}
       </header>
 
-      {/* Main Content */}
-      <main className="flex-1">
-        {children}
-      </main>
+      <main className="flex-1">{children}</main>
 
-      {/* Notice Details Modal */}
       {activeNoticeModal && (
         <Dialog open={!!activeNoticeModal} onOpenChange={(open) => !open && setActiveNoticeModal(null)}>
           <DialogContent className="sm:max-w-lg">
             <DialogHeader>
               <div className="flex items-center gap-2 mb-2">
                 {activeNoticeModal.isPinned && (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-bold bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/20">
+                  <StatusBadge status="pending">
                     <Pin className="w-3 h-3" /> Pinned
-                  </span>
+                  </StatusBadge>
                 )}
                 {activeNoticeModal.isUrgent && (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-bold bg-destructive/15 text-destructive border border-destructive/20">
+                  <StatusBadge status="urgent">
                     <AlertTriangle className="w-3 h-3" /> Urgent Notice
-                  </span>
+                  </StatusBadge>
                 )}
                 {activeNoticeModal.category && (
-                  <span className="px-2 py-0.5 rounded text-xs font-semibold bg-muted text-muted-foreground uppercase">
-                    {activeNoticeModal.category}
-                  </span>
+                  <StatusBadge status={activeNoticeModal.category} className="uppercase" />
                 )}
               </div>
               <DialogTitle className="text-xl font-display leading-snug">
                 {activeNoticeModal.title}
               </DialogTitle>
               <DialogDescription className="text-xs text-muted-foreground">
-                Published on {formatDateSafe(activeNoticeModal.publishedAt, 'MMMM d, yyyy')}
-                {activeNoticeModal.department ? ` • Department: ${activeNoticeModal.department}` : ' • Institution-Wide'}
+                Published on {safeFormatDate(activeNoticeModal.publishedAt, 'MMMM d, yyyy')}
+                {activeNoticeModal.department
+                  ? ` • Department: ${activeNoticeModal.department}`
+                  : ' • Institution-Wide'}
               </DialogDescription>
             </DialogHeader>
 
@@ -913,9 +836,4 @@ export function AppLayout({ children }: AppLayoutProps) {
       )}
     </div>
   );
-}
-
-export function useLayout() {
-  const { role } = useAuth();
-  return { role };
 }

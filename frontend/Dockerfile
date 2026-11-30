@@ -1,5 +1,5 @@
 # ─── Stage 1: Builder ────────────────────────────────────────────────────────
-FROM node:20-alpine AS builder
+FROM node:22-alpine AS builder
 
 WORKDIR /app
 
@@ -16,7 +16,6 @@ COPY frontend/ ./frontend/
 # VITE_API_BASE_URL is intentionally empty so the browser hits /api on the same origin
 WORKDIR /app/frontend
 ENV VITE_API_BASE_URL=""
-RUN npm install -D @rollup/rollup-linux-x64-musl
 RUN npm run build
 # ─── Stage 2: Nginx ──────────────────────────────────────────────────────────
 FROM nginx:1.27-alpine AS production

@@ -1,13 +1,42 @@
 import React, { useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { Award, Building2, CheckCircle2, Plus, Sparkles, UserCheck } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
-import { useDepartments, useCreateAdminUser, useFacultyList, usePromoteFacultyToHod } from '@/features/admin/hooks';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import {
+  useDepartments,
+  useCreateAdminUser,
+  useFacultyList,
+  usePromoteFacultyToHod,
+} from '@/features/admin/hooks';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Loader2, Plus, Copy, CheckCircle2, Award, UserCheck, Sparkles, Building2 } from 'lucide-react';
-import { cn } from '@/lib/utils';
+import { Spinner } from '@/components/ui/spinner';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { CredentialsResultCard } from '@/components/shared/CredentialsResultCard';
+import { hasAnyRole } from '@/lib/rbac';
+import { extractApiErrorMessage } from '@/lib/utils';
+import type { Faculty } from '@/api/apiInterface';
+
+type EnrichedFaculty = Omit<Faculty, 'department'> & {
+  user?: { name?: string };
+  department?: string | { name?: string };
+};
 
 interface AddHodDialogProps {
   triggerText?: string;
@@ -26,8 +55,7 @@ export function AddHodDialog({
   size,
   onSuccess,
 }: AddHodDialogProps) {
-  const { user } = useAuth();
-  const queryClient = useQueryClient();
+  const { user, role: activeRole } = useAuth();
   const { data: departments = [] } = useDepartments();
   const { data: facultyList = [] } = useFacultyList();
   const createAdminUser = useCreateAdminUser();
@@ -36,23 +64,31 @@ export function AddHodDialog({
   const [isOpen, setIsOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'onboard' | 'promote'>('onboard');
 
-  // Form states for Mode 1: Onboard New
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
-  const [employeeCode, setEmployeeCode] = useState(() => `HOD-INST-${Math.floor(100 + Math.random() * 900)}`);
+  const [employeeCode, setEmployeeCode] = useState(
+    () => `HOD-INST-${Math.floor(100 + Math.random() * 900)}`
+  );
   const [qualification, setQualification] = useState('Ph.D.');
-  const [createdCredentials, setCreatedCredentials] = useState<{ id: string; password: string } | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [createdCredentials, setCreatedCredentials] = useState<{
+    id: string;
+    password: string;
+  } | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
-
-  // Form states for Mode 2: Promote Existing Faculty
   const [selectedFacultyId, setSelectedFacultyId] = useState('');
 
-  if (user?.role !== 'admin') {
+  if (!hasAnyRole(user, ['admin'], activeRole)) {
     return null;
   }
+
+  const typedFacultyList = facultyList as EnrichedFaculty[];
+
+  const getFacultyDeptLabel = (f: EnrichedFaculty) =>
+    typeof f.department === 'string' ? f.department : f.department?.name || 'Faculty';
+
+  const getFacultyNameLabel = (f: EnrichedFaculty) => f.user?.name || f.name;
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -72,16 +108,12 @@ export function AddHodDialog({
 
       if (res.success && res.credentials) {
         setCreatedCredentials(res.credentials);
-        queryClient.invalidateQueries({ queryKey: ['admin', 'hods'] });
-        queryClient.invalidateQueries({ queryKey: ['admin', 'departments'] });
         if (onSuccess) onSuccess();
       } else {
         setErrorMessage(res.message || 'Failed to onboard Institution HOD');
       }
-    } catch (error: any) {
-      console.error(error);
-      const msg = error?.response?.data?.message || error?.message || 'Failed to onboard Institution HOD';
-      setErrorMessage(msg);
+    } catch (error: unknown) {
+      setErrorMessage(extractApiErrorMessage(error, 'Failed to onboard Institution HOD'));
     }
   };
 
@@ -97,26 +129,15 @@ export function AddHodDialog({
     try {
       const res = await promoteFacultyMutation.mutateAsync(selectedFacultyId);
       if (res.success) {
-        setSuccessMessage(res.message || 'Faculty member successfully promoted to Institution HOD.');
-        queryClient.invalidateQueries({ queryKey: ['admin', 'hods'] });
-        queryClient.invalidateQueries({ queryKey: ['admin', 'faculty'] });
-        queryClient.invalidateQueries({ queryKey: ['admin', 'departments'] });
+        setSuccessMessage(
+          res.message || 'Faculty member successfully promoted to Institution HOD.'
+        );
         if (onSuccess) onSuccess();
       } else {
         setErrorMessage(res.message || 'Failed to promote faculty member.');
       }
-    } catch (error: any) {
-      console.error(error);
-      const msg = error?.response?.data?.message || error?.message || 'Failed to promote faculty member';
-      setErrorMessage(msg);
-    }
-  };
-
-  const handleCopy = () => {
-    if (createdCredentials) {
-      navigator.clipboard.writeText(`Campus ID: ${createdCredentials.id}\nPassword: ${createdCredentials.password}\nEmail: ${email}`);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+    } catch (error: unknown) {
+      setErrorMessage(extractApiErrorMessage(error, 'Failed to promote faculty member'));
     }
   };
 
@@ -133,7 +154,7 @@ export function AddHodDialog({
     setActiveTab('onboard');
   };
 
-  const selectedFacultyObj: any = facultyList.find((f: any) => f.id === selectedFacultyId);
+  const selectedFacultyObj = typedFacultyList.find((f) => f.id === selectedFacultyId);
 
   return (
     <Dialog
@@ -171,7 +192,7 @@ export function AddHodDialog({
 
         {successMessage ? (
           <div className="space-y-4 py-3">
-            <div className="bg-emerald-500/10 text-emerald-600 border border-emerald-500/20 p-4 rounded-xl flex items-start gap-3">
+            <div className="bg-success/10 text-emerald-700 dark:text-emerald-400 border border-success/20 p-4 rounded-xl flex items-start gap-3">
               <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5" />
               <div className="space-y-1">
                 <p className="font-semibold text-sm">Appointment Successful</p>
@@ -185,79 +206,43 @@ export function AddHodDialog({
             </DialogFooter>
           </div>
         ) : createdCredentials ? (
-          <div className="space-y-4 py-3">
-            <div className="bg-emerald-500/10 text-emerald-600 border border-emerald-500/20 p-4 rounded-xl flex items-start gap-3">
-              <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5" />
-              <div className="space-y-1">
-                <p className="font-semibold text-sm">Institution HOD Appointed & Provisioned</p>
-                <p className="text-xs opacity-90">
-                  {name} is now the single Institution Head of Department with academic authority across all divisions.
-                </p>
-              </div>
-            </div>
-
-            <div className="space-y-3 bg-muted/50 p-4 rounded-xl border border-border">
-              <div className="space-y-1">
-                <Label className="text-xs text-muted-foreground">Appointed Position</Label>
-                <p className="text-sm font-semibold">Institution Head of Department (All Divisions)</p>
-              </div>
-              <div className="space-y-1">
-                <Label className="text-xs text-muted-foreground">Campus ID (Login ID)</Label>
-                <p className="font-mono text-sm font-bold text-primary">{createdCredentials.id}</p>
-              </div>
-              <div className="space-y-1">
-                <Label className="text-xs text-muted-foreground">Contact Email</Label>
-                <p className="font-mono text-sm font-medium">{email}</p>
-              </div>
-              <div className="space-y-1">
-                <Label className="text-xs text-muted-foreground">Temporary Password</Label>
-                <p className="font-mono text-sm font-semibold text-primary">{createdCredentials.password}</p>
-              </div>
-            </div>
-
-            <DialogFooter className="sm:justify-between gap-2">
-              <Button type="button" variant="outline" onClick={() => setIsOpen(false)}>
-                Done
-              </Button>
-              <Button type="button" onClick={handleCopy}>
-                {copied ? <CheckCircle2 className="w-4 h-4 mr-2" /> : <Copy className="w-4 h-4 mr-2" />}
-                {copied ? 'Copied' : 'Copy Credentials'}
-              </Button>
-            </DialogFooter>
-          </div>
+          <CredentialsResultCard
+            title="Institution HOD Appointed & Provisioned"
+            subtitle={`${name} is now the single Institution Head of Department across all divisions.`}
+            fields={[
+              {
+                label: 'Appointed Position',
+                value: 'Institution Head of Department (All Divisions)',
+              },
+              { label: 'Campus ID (Login ID)', value: createdCredentials.id, highlight: true },
+              { label: 'Contact Email', value: email },
+              {
+                label: 'Temporary Password',
+                value: createdCredentials.password,
+                highlight: true,
+              },
+            ]}
+            copyText={`Campus ID: ${createdCredentials.id}\nPassword: ${createdCredentials.password}\nEmail: ${email}`}
+            onDone={() => setIsOpen(false)}
+          />
         ) : (
-          <div className="w-full space-y-4">
-            {/* Custom Tab Switcher */}
-            <div className="grid grid-cols-2 p-1 bg-muted/60 rounded-xl border border-border">
-              <button
-                type="button"
-                onClick={() => setActiveTab('onboard')}
-                className={cn(
-                  "py-2 text-xs font-semibold rounded-lg transition-all flex items-center justify-center gap-1.5",
-                  activeTab === 'onboard'
-                    ? "bg-background text-foreground shadow-xs border border-border/80"
-                    : "text-muted-foreground hover:text-foreground"
-                )}
-              >
+          <Tabs
+            value={activeTab}
+            onValueChange={(val) => setActiveTab(val as 'onboard' | 'promote')}
+            className="w-full"
+          >
+            <TabsList className="grid grid-cols-2 w-full">
+              <TabsTrigger value="onboard" className="text-xs">
                 <Plus className="w-3.5 h-3.5" />
                 Onboard New HOD
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab('promote')}
-                className={cn(
-                  "py-2 text-xs font-semibold rounded-lg transition-all flex items-center justify-center gap-1.5",
-                  activeTab === 'promote'
-                    ? "bg-background text-foreground shadow-xs border border-border/80"
-                    : "text-muted-foreground hover:text-foreground"
-                )}
-              >
+              </TabsTrigger>
+              <TabsTrigger value="promote" className="text-xs">
                 <UserCheck className="w-3.5 h-3.5" />
                 Promote Existing Faculty
-              </button>
-            </div>
+              </TabsTrigger>
+            </TabsList>
 
-            {activeTab === 'onboard' && (
+            <TabsContent value="onboard">
               <form onSubmit={handleCreate} className="space-y-3.5 py-1">
                 <div className="p-3 rounded-xl bg-primary/5 border border-primary/20 text-xs text-foreground flex items-start gap-2.5">
                   <Building2 className="w-4 h-4 shrink-0 mt-0.5 text-primary" />
@@ -329,16 +314,16 @@ export function AddHodDialog({
                     Cancel
                   </Button>
                   <Button type="submit" disabled={createAdminUser.isPending}>
-                    {createAdminUser.isPending && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
+                    {createAdminUser.isPending && <Spinner size="sm" className="text-current" />}
                     Confirm & Onboard HOD
                   </Button>
                 </DialogFooter>
               </form>
-            )}
+            </TabsContent>
 
-            {activeTab === 'promote' && (
+            <TabsContent value="promote">
               <form onSubmit={handlePromote} className="space-y-4 py-1">
-                <div className="p-3 rounded-xl bg-blue-500/10 border border-blue-500/20 text-xs text-blue-700 dark:text-blue-300 flex items-start gap-2.5">
+                <div className="p-3 rounded-xl bg-info/10 border border-info/25 text-xs text-sky-700 dark:text-sky-300 flex items-start gap-2.5">
                   <Sparkles className="w-4 h-4 shrink-0 mt-0.5" />
                   <span>
                     Select an esteemed faculty member from any department and elevate them to Institution Head of Department.
@@ -347,28 +332,37 @@ export function AddHodDialog({
 
                 <div className="space-y-1.5">
                   <Label htmlFor="faculty-select">Select Faculty Member</Label>
-                  <select
-                    id="faculty-select"
-                    required
-                    className="flex h-10 w-full items-center justify-between rounded-md border border-input bg-background px-3 py-2 text-sm"
-                    value={selectedFacultyId}
-                    onChange={(e) => setSelectedFacultyId(e.target.value)}
+                  <Select
+                    value={selectedFacultyId || undefined}
+                    onValueChange={setSelectedFacultyId}
                   >
-                    <option value="">Choose a Faculty Member...</option>
-                    {facultyList.map((f: any) => (
-                      <option key={f.id} value={f.id}>
-                        {f.user?.name || f.name} — {f.department?.name || f.department || 'Faculty'} ({f.employeeCode || f.designation})
-                      </option>
-                    ))}
-                  </select>
+                    <SelectTrigger id="faculty-select">
+                      <SelectValue placeholder="Choose a Faculty Member..." />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {typedFacultyList.map((f) => (
+                        <SelectItem key={f.id} value={f.id}>
+                          {getFacultyNameLabel(f)} — {getFacultyDeptLabel(f)} ({f.employeeCode || f.designation})
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
 
                 {selectedFacultyObj && (
                   <div className="p-3 bg-muted/40 rounded-xl border border-border text-xs space-y-1">
-                    <p className="font-semibold text-foreground text-sm">{selectedFacultyObj.user?.name || selectedFacultyObj.name}</p>
-                    <p className="text-muted-foreground">Current Department: {selectedFacultyObj.department?.name || selectedFacultyObj.department || 'N/A'}</p>
-                    <p className="text-muted-foreground">Designation: {selectedFacultyObj.designation || 'Professor'}</p>
-                    <p className="text-muted-foreground">Qualification: {selectedFacultyObj.qualification || 'Ph.D.'}</p>
+                    <p className="font-semibold text-foreground text-sm">
+                      {getFacultyNameLabel(selectedFacultyObj)}
+                    </p>
+                    <p className="text-muted-foreground">
+                      Current Department: {getFacultyDeptLabel(selectedFacultyObj)}
+                    </p>
+                    <p className="text-muted-foreground">
+                      Designation: {selectedFacultyObj.designation || 'Professor'}
+                    </p>
+                    <p className="text-muted-foreground">
+                      Qualification: {selectedFacultyObj.qualification || 'Ph.D.'}
+                    </p>
                   </div>
                 )}
 
@@ -376,14 +370,19 @@ export function AddHodDialog({
                   <Button type="button" variant="outline" onClick={() => setIsOpen(false)}>
                     Cancel
                   </Button>
-                  <Button type="submit" disabled={promoteFacultyMutation.isPending || !selectedFacultyId}>
-                    {promoteFacultyMutation.isPending && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
+                  <Button
+                    type="submit"
+                    disabled={promoteFacultyMutation.isPending || !selectedFacultyId}
+                  >
+                    {promoteFacultyMutation.isPending && (
+                      <Spinner size="sm" className="text-current" />
+                    )}
                     Promote to Institution HOD
                   </Button>
                 </DialogFooter>
               </form>
-            )}
-          </div>
+            </TabsContent>
+          </Tabs>
         )}
       </DialogContent>
     </Dialog>

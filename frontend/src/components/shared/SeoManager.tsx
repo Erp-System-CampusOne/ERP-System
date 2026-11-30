@@ -12,7 +12,7 @@ const pageNames: Record<string, string> = {
   '/student/timetable': 'Student timetable', '/student/exams': 'Student examinations', '/student/fees': 'Student fees',
   '/student/library': 'Student library', '/student/documents': 'Student documents', '/faculty': 'Faculty dashboard',
   '/faculty/attendance': 'Faculty attendance', '/faculty/classes': 'Faculty classes', '/faculty/grading': 'Grade entry',
-  '/faculty/leaves': 'Leave management', '/faculty/timetable': 'Faculty timetable', '/faculty/department': 'Department management',
+  '/faculty/leaves': 'Leave management', '/faculty/timetable': 'Faculty timetable',
   '/admin': 'Administration dashboard', '/admin/students': 'Student directory',
   '/admin/faculty': 'Faculty directory', '/admin/hod': 'HOD Management', '/admin/academics': 'Academics management', '/admin/timetable-builder': 'Timetable builder',
   '/admin/examinations': 'Examinations', '/admin/notices': 'Campus notices', '/admin/roles': 'Access roles',

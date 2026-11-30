@@ -1,8 +1,7 @@
 import { Request, Response } from 'express';
 import prisma from '../config/db';
-import bcrypt from 'bcryptjs';
 import { AuthRequest } from '../middlewares/authMiddleware';
-import { generateUniqueCampusId } from '../utils/campusIdGenerator';
+import { ProvisioningError, provisionUserAccount } from '../services/provisioningService';
 
 export const getFacultyList = async (req: AuthRequest, res: Response) => {
   try {
@@ -47,72 +46,36 @@ export const getFacultyList = async (req: AuthRequest, res: Response) => {
 
 export const createFaculty = async (req: AuthRequest, res: Response) => {
   try {
-    const { name, email, phone, department, designation, qualification } = req.body;
-    const employeeCode = `FAC${new Date().getFullYear()}${Math.floor(100 + Math.random() * 900)}`;
-    const defaultPassword = await bcrypt.hash('faculty123', 10);
-    const campusId = await generateUniqueCampusId(prisma);
+    const { name, email, phone, department, departmentId, designation, qualification, employeeCode } = req.body;
 
-    const created = await prisma.$transaction(async (tx) => {
-      const u = await tx.user.create({
-        data: {
-          campusId,
-          name,
-          email,
-          phone,
-          password: defaultPassword,
-          role: 'faculty',
-          facultyProfile: {
-            create: {
-              employeeCode,
-              departmentId: department,
-              designation,
-              qualification
-            }
-          }
-        },
-        include: { facultyProfile: { include: { department: true } } }
-      });
-
-      // Synchronize canonical userCredential
-      await tx.userCredential.create({
-        data: {
-          userId: u.id,
-          credentialType: 'password',
-          passwordHash: defaultPassword,
-          algorithm: 'bcrypt',
-          requiresChange: false,
-          failedLoginAttempts: 0,
-          lockedUntil: null
-        }
-      });
-
-      // Synchronize canonical userRoleAssignment
-      const canonicalRole = await tx.appRole.findUnique({ where: { code: 'faculty' } });
-      if (canonicalRole) {
-        await tx.userRoleAssignment.create({
-          data: {
-            userId: u.id,
-            roleId: canonicalRole.id,
-            isActive: true,
-            validFrom: new Date()
-          }
-        });
-      }
-
-      return u;
+    const result = await provisionUserAccount({
+      name,
+      email,
+      phone,
+      role: 'faculty',
+      departmentId,
+      department,
+      fallbackUserId: req.user?.id,
+      employeeCode,
+      designation,
+      qualification,
     });
 
-    res.json({
-      id: created.facultyProfile?.id,
-      campusId: created.campusId,
-      employeeCode: created.facultyProfile?.employeeCode,
-      name: created.name,
-      email: created.email,
-      department: created.facultyProfile?.department.name,
-      designation: created.facultyProfile?.designation
+    res.status(201).json({
+      id: result.facultyProfile?.id,
+      campusId: result.user.campusId,
+      employeeCode: result.facultyProfile?.employeeCode,
+      name: result.user.name,
+      email: result.user.email,
+      department: result.facultyProfile?.department.name,
+      designation: result.facultyProfile?.designation,
+      credentials: result.credentials,
     });
   } catch (error: any) {
     console.error('Failed to create faculty:', error);
+    if (error instanceof ProvisioningError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
     if (error.code === 'P2002') {
       return res.status(400).json({ success: false, message: 'A user with this email or phone already exists.' });
     }
@@ -275,6 +238,70 @@ export const getLeaveRequests = async (req: AuthRequest, res: Response) => {
     });
     res.json(leaves);
   } catch (error) {
+    res.status(500).json({ success: false, message: 'Server error' });
+  }
+};
+
+export const createLeaveRequest = async (req: AuthRequest, res: Response) => {
+  try {
+    const faculty = await prisma.faculty.findUnique({ where: { id: req.params.id } });
+    if (!faculty) {
+      return res.status(404).json({ success: false, message: 'Faculty not found' });
+    }
+
+    const isPrivileged =
+      req.user?.role === 'admin' ||
+      req.user?.role === 'hod' ||
+      req.user?.roles?.some((r) => ['admin', 'hod'].includes(r));
+
+    if (!isPrivileged && faculty.userId !== req.user?.id) {
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied: Faculty may only submit their own leave requests',
+      });
+    }
+
+    const { type, fromDate, toDate, days, reason } = req.body;
+    if (!type || !String(type).trim() || !fromDate || !toDate || !reason || !String(reason).trim()) {
+      return res.status(400).json({
+        success: false,
+        message: 'Leave type, start date, end date, and reason are required',
+      });
+    }
+
+    const start = new Date(fromDate);
+    const end = new Date(toDate);
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+      return res.status(400).json({ success: false, message: 'Invalid leave dates provided' });
+    }
+    if (end < start) {
+      return res.status(400).json({
+        success: false,
+        message: 'End date cannot be earlier than start date',
+      });
+    }
+
+    const parsedDays = Number(days);
+    const computedDays =
+      Number.isInteger(parsedDays) && parsedDays > 0
+        ? parsedDays
+        : Math.max(1, Math.round((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)) + 1);
+
+    const leave = await prisma.leaveRequest.create({
+      data: {
+        facultyId: faculty.id,
+        type: String(type).trim(),
+        fromDate: start,
+        toDate: end,
+        days: computedDays,
+        reason: String(reason).trim(),
+        status: 'pending',
+      },
+    });
+
+    res.status(201).json(leave);
+  } catch (error) {
+    console.error('[FacultyController] createLeaveRequest error:', error);
     res.status(500).json({ success: false, message: 'Server error' });
   }
 };

@@ -4,6 +4,7 @@
  * Do not modify it manually.
  */
 
+import { getStoredAuthToken } from '@/lib/auth';
 import {
   LoginUserInput,
   LoginUserOutput,
@@ -116,7 +117,15 @@ import {
   GetPlacementAnalyticsInput,
   GetPlacementAnalyticsOutput,
   GetSystemActivityOutput,
-  GetFinancialHealthAnalyticsOutput
+  GetFinancialHealthAnalyticsOutput,
+  CirculationRecord,
+  LeaveRecord,
+  LeaveRequestInput,
+  AdminRoleSummary,
+  ExamStatsSummary,
+  ExaminerOption,
+  DocumentQueueItem,
+  InstitutionHodResponse
 } from './apiInterface';
 
 export class ApiProtocolError extends Error {
@@ -200,7 +209,7 @@ async function request<T>(options: {
   const url = `${apiConfig.baseUrl}${urlPath}${queryString ? `?${queryString}` : ''}`;
 
   // 3. Collect headers
-  const storedToken = typeof window !== 'undefined' ? localStorage.getItem('campusone_jwt_token') : null;
+  const storedToken = getStoredAuthToken();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...(storedToken && !apiConfig.headers.Authorization ? { Authorization: `Bearer ${storedToken}` } : {}),
@@ -877,12 +886,63 @@ export const createAdminUser = async (input: any): Promise<any> => request<any>(
 export const getDocumentQueue = async (status?: string): Promise<any> => request<any>({ operationId: 'getDocumentQueue', method: 'GET', path: `/documents/queue${status ? `?status=${status}` : ''}`, input: {}, pathParams: [], queryParams: [], headerParams: [] });
 export const approveDocumentRequest = async (id: string, input: { documentUrl?: string }): Promise<any> => request<any>({ operationId: 'approveDocumentRequest', method: 'PUT', path: `/documents/${id}/approve`, input, pathParams: [], queryParams: [], headerParams: [] });
 export const rejectDocumentRequest = async (id: string, input: { rejectionReason: string }): Promise<any> => request<any>({ operationId: 'rejectDocumentRequest', method: 'PUT', path: `/documents/${id}/reject`, input, pathParams: [], queryParams: [], headerParams: [] });
-export const getExaminers = async (): Promise<any> => request<any>({ operationId: 'getExaminers', method: 'GET', path: `/admin/examiners`, input: {}, pathParams: [], queryParams: [], headerParams: [] });
+export const getExaminers = async (): Promise<{ success?: boolean; examiners: ExaminerOption[] }> =>
+  request<{ success?: boolean; examiners: ExaminerOption[] }>({ operationId: 'getExaminers', method: 'GET', path: `/admin/examiners`, input: {}, pathParams: [], queryParams: [], headerParams: [] });
 export const assignExaminer = async (input: { examinerId: string; examinationId: string; courseId: string }): Promise<any> => request<any>({ operationId: 'assignExaminer', method: 'POST', path: `/admin/examiners/assign`, input, pathParams: [], queryParams: [], headerParams: [] });
-export const getDepartmentHods = async (): Promise<any> => request<any>({ operationId: 'getDepartmentHods', method: 'GET', path: `/admin/hods`, input: {}, pathParams: [], queryParams: [], headerParams: [] });
+export const getDepartmentHods = async (): Promise<InstitutionHodResponse> =>
+  request<InstitutionHodResponse>({ operationId: 'getDepartmentHods', method: 'GET', path: `/admin/hods`, input: {}, pathParams: [], queryParams: [], headerParams: [] });
 export const relieveDepartmentHod = async (departmentId?: string): Promise<any> => request<any>({ operationId: 'relieveDepartmentHod', method: 'POST', path: departmentId ? `/admin/hods/relieve/${departmentId}` : `/admin/hod/relieve`, input: {}, pathParams: [], queryParams: [], headerParams: [] });
 export const relieveInstitutionHod = async (): Promise<any> => request<any>({ operationId: 'relieveInstitutionHod', method: 'POST', path: `/admin/hod/relieve`, input: {}, pathParams: [], queryParams: [], headerParams: [] });
 export const promoteFacultyToHod = async (facultyId: string): Promise<any> => request<any>({ operationId: 'promoteFacultyToHod', method: 'POST', path: `/admin/hod/promote`, input: { facultyId }, pathParams: [], queryParams: [], headerParams: [] });
+export const getRolePermissions = async (): Promise<AdminRoleSummary[]> =>
+  request<AdminRoleSummary[]>({ operationId: 'getRolePermissions', method: 'GET', path: `/admin/roles`, input: {}, pathParams: [], queryParams: [], headerParams: [] });
+export const getLibraryCirculation = async (borrowerId?: string): Promise<CirculationRecord[]> =>
+  request<CirculationRecord[]>({ operationId: 'getLibraryCirculation', method: 'GET', path: `/library/circulation${borrowerId ? `?borrowerId=${encodeURIComponent(borrowerId)}` : ''}`, input: {}, pathParams: [], queryParams: [], headerParams: [] });
+export const payLibraryFine = async (fineId: string): Promise<unknown> =>
+  request<unknown>({ operationId: 'payLibraryFine', method: 'POST', path: `/library/fines/${encodeURIComponent(fineId)}/pay`, input: {}, pathParams: [], queryParams: [], headerParams: [] });
+export const getFacultyLeaves = async (facultyId: string): Promise<LeaveRecord[]> =>
+  request<LeaveRecord[]>({ operationId: 'getFacultyLeaves', method: 'GET', path: `/faculty/${encodeURIComponent(facultyId)}/leaves`, input: {}, pathParams: [], queryParams: [], headerParams: [] });
+export const createFacultyLeave = async (facultyId: string, input: LeaveRequestInput): Promise<LeaveRecord> =>
+  request<LeaveRecord>({ operationId: 'createFacultyLeave', method: 'POST', path: `/faculty/${encodeURIComponent(facultyId)}/leaves`, input, pathParams: [], queryParams: [], headerParams: [] });
+export const getExamStats = async (examId: string): Promise<ExamStatsSummary> =>
+  request<ExamStatsSummary>({ operationId: 'getExamStats', method: 'GET', path: `/examinations/${encodeURIComponent(examId)}/stats`, input: {}, pathParams: [], queryParams: [], headerParams: [] });
+export const getAssignedExaminations = async (): Promise<{ success?: boolean; examinations?: any[]; assignments?: any[]; courses?: any[] }> =>
+  request<{ success?: boolean; examinations?: any[]; assignments?: any[]; courses?: any[] }>({ operationId: 'getAssignedExaminations', method: 'GET', path: `/examinations/assigned`, input: {}, pathParams: [], queryParams: [], headerParams: [] });
+export const saveDraftMarks = async (examId: string, input: { courseId?: string; courseCode?: string; results: Array<{ studentId: string; internalScore: number; endSemScore: number }> }): Promise<{ success: boolean; message: string }> =>
+  request<{ success: boolean; message: string }>({ operationId: 'saveDraftMarks', method: 'POST', path: `/examinations/${encodeURIComponent(examId)}/marks/draft`, input, pathParams: [], queryParams: [], headerParams: [] });
+export const submitMarksForApproval = async (examId: string, input: { courseId?: string; courseCode?: string; results?: Array<{ studentId: string; internalScore: number; endSemScore: number }> }): Promise<{ success: boolean; message: string }> =>
+  request<{ success: boolean; message: string }>({ operationId: 'submitMarksForApproval', method: 'POST', path: `/examinations/${encodeURIComponent(examId)}/marks/submit`, input, pathParams: [], queryParams: [], headerParams: [] });
+export const getDocumentQueueTyped = async (status?: string): Promise<{ success?: boolean; documents: DocumentQueueItem[] }> =>
+  request<{ success?: boolean; documents: DocumentQueueItem[] }>({ operationId: 'getDocumentQueue', method: 'GET', path: `/documents/queue${status ? `?status=${encodeURIComponent(status)}` : ''}`, input: {}, pathParams: [], queryParams: [], headerParams: [] });
+
+export async function downloadAuthenticatedBlob(path: string, fallbackFilename: string): Promise<void> {
+  const token = getStoredAuthToken();
+  const headers: Record<string, string> = {
+    ...(token && !apiConfig.headers.Authorization ? { Authorization: `Bearer ${token}` } : {}),
+    ...apiConfig.headers,
+  };
+  const response = await fetch(`${apiConfig.baseUrl}${path}`, {
+    signal: AbortSignal.timeout(30000),
+    headers,
+  });
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    throw new ApiProtocolError(
+      errText || `Download failed (${response.status})`,
+      response.status,
+      response.headers.get('content-type')
+    );
+  }
+  const blob = await response.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = fallbackFilename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(objectUrl);
+}
 
 export const requestPasswordRecovery = async (input: ForgotPasswordInput): Promise<ForgotPasswordOutput> => {
   return request<ForgotPasswordOutput>({
@@ -984,5 +1044,21 @@ export const rejectRecoveryRequest = async (id: string, reason?: string): Promis
     pathParams: [],
     queryParams: [],
     headerParams: []
+  });
+};
+
+export const requestDocument = async (input: {
+  documentName: string;
+  purpose?: string;
+  studentId?: string;
+}): Promise<{ success: boolean; document: unknown }> => {
+  return request<{ success: boolean; document: unknown }>({
+    operationId: 'requestDocument',
+    method: 'POST',
+    path: '/documents',
+    input,
+    pathParams: [],
+    queryParams: [],
+    headerParams: [],
   });
 };

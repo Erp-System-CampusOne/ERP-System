@@ -1,8 +1,7 @@
 import { Request, Response } from 'express';
 import prisma from '../config/db';
-import bcrypt from 'bcryptjs';
 import { AuthRequest } from '../middlewares/authMiddleware';
-import { generateUniqueCampusId } from '../utils/campusIdGenerator';
+import { ProvisioningError, provisionUserAccount } from '../services/provisioningService';
 
 /**
  * Resolves the target student profile and enforces backend ownership rules.
@@ -115,103 +114,43 @@ export const getStudents = async (req: AuthRequest, res: Response) => {
 
 export const createStudent = async (req: AuthRequest, res: Response) => {
   try {
-    const { name, email, phone, department, degree, feeQuota, semester, batch, section } = req.body;
+    const { name, email, phone, department, departmentId, rollNumber, degree, feeQuota, semester, batch, section } = req.body;
 
-    // Generate roll number
-    const rollNumber = `STU${new Date().getFullYear()}${Math.floor(1000 + Math.random() * 9000)}`;
-    let resolvedDeptId = department;
-    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(department || '');
-    if (!isUuid) {
-      const dept = department 
-        ? await prisma.department.findFirst({ where: { name: department } })
-        : await prisma.department.findFirst();
-      if (dept) {
-        resolvedDeptId = dept.id;
-      }
-    }
-    if (!resolvedDeptId && req.user?.id) {
-      const callerFaculty = await prisma.faculty.findFirst({
-        where: { userId: req.user.id },
-        select: { departmentId: true }
-      });
-      if (callerFaculty?.departmentId) {
-        resolvedDeptId = callerFaculty.departmentId;
-      }
-    }
-
-    const defaultPassword = await bcrypt.hash('student123', 10);
-    const campusId = await generateUniqueCampusId(prisma);
-
-    const student = await prisma.$transaction(async (tx) => {
-      const u = await tx.user.create({
-        data: {
-          campusId,
-          name,
-          email,
-          phone,
-          password: defaultPassword,
-          role: 'student',
-          studentProfile: {
-            create: {
-              rollNumber,
-              departmentId: resolvedDeptId,
-              degree,
-              feeQuota,
-              semester: semester || 1,
-              batch,
-              section
-            }
-          }
-        },
-        include: {
-          studentProfile: { include: { department: true } }
-        }
-      });
-
-      // Synchronize canonical userCredential
-      await tx.userCredential.create({
-        data: {
-          userId: u.id,
-          credentialType: 'password',
-          passwordHash: defaultPassword,
-          algorithm: 'bcrypt',
-          requiresChange: false,
-          failedLoginAttempts: 0,
-          lockedUntil: null
-        }
-      });
-
-      // Synchronize canonical userRoleAssignment
-      const canonicalRole = await tx.appRole.findUnique({ where: { code: 'student' } });
-      if (canonicalRole) {
-        await tx.userRoleAssignment.create({
-          data: {
-            userId: u.id,
-            roleId: canonicalRole.id,
-            isActive: true,
-            validFrom: new Date()
-          }
-        });
-      }
-
-      return u;
+    const result = await provisionUserAccount({
+      name,
+      email,
+      phone,
+      role: 'student',
+      departmentId,
+      department,
+      fallbackUserId: req.user?.id,
+      rollNumber,
+      degree,
+      feeQuota,
+      semester,
+      batch,
+      section,
     });
 
-    if (student.studentProfile) {
-      res.json({
-        id: student.studentProfile.id,
-        campusId: student.campusId,
-        rollNumber: student.studentProfile.rollNumber,
-        name: student.name,
-        email: student.email,
-        department: student.studentProfile.department ? student.studentProfile.department.name : '',
-        semester: student.studentProfile.semester
+    if (result.studentProfile) {
+      res.status(201).json({
+        id: result.studentProfile.id,
+        campusId: result.user.campusId,
+        rollNumber: result.studentProfile.rollNumber,
+        name: result.user.name,
+        email: result.user.email,
+        department: result.studentProfile.department ? result.studentProfile.department.name : '',
+        semester: result.studentProfile.semester,
+        credentials: result.credentials,
       });
     } else {
       res.status(500).json({ success: false, message: 'Failed to create student profile' });
     }
   } catch (error: any) {
     console.error('Failed to create student:', error);
+    if (error instanceof ProvisioningError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
     if (error.code === 'P2002') {
       return res.status(400).json({ success: false, message: 'A user with this email or phone already exists.' });
     }

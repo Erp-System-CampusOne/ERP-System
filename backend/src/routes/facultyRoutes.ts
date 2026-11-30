@@ -6,6 +6,7 @@ import {
   updateFaculty,
   getFacultyWorkload,
   getLeaveRequests,
+  createLeaveRequest,
   deleteFaculty
 } from '../controllers/facultyController';
 import { authenticateJWT } from '../middlewares/authMiddleware';
@@ -22,6 +23,7 @@ router.get('/:id', authorizeRoles('admin', 'hod', 'faculty', 'student'), getFacu
 router.put('/:id', authorizeRoles('admin', 'hod', 'faculty'), updateFaculty);
 router.get('/:id/workload', authorizeRoles('admin', 'hod', 'faculty'), getFacultyWorkload);
 router.get('/:id/leaves', authorizeRoles('admin', 'hod', 'faculty'), getLeaveRequests);
+router.post('/:id/leaves', authorizeRoles('admin', 'hod', 'faculty'), createLeaveRequest);
 router.delete('/:id', authorizeRoles('admin'), deleteFaculty);
 
 export default router;

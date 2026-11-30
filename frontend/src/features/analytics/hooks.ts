@@ -7,58 +7,47 @@ import {
   getSystemActivity,
   getFinancialHealthAnalytics,
 } from '@/api/apiCall';
+import { queryKeys } from '@/lib/queryKeys';
 
 export function useInstitutionalOverview() {
   return useQuery({
-    queryKey: ['analytics', 'overview'],
-    queryFn: async () => {
-      return await getInstitutionalOverview();
-    },
+    queryKey: queryKeys.analytics.overview(),
+    queryFn: () => getInstitutionalOverview(),
   });
 }
 
 export function useAdmissionsAnalytics() {
   return useQuery({
-    queryKey: ['analytics', 'admissions'],
-    queryFn: async () => {
-      return await getAdmissionsAnalytics();
-    },
+    queryKey: queryKeys.analytics.admissions(),
+    queryFn: () => getAdmissionsAnalytics(),
   });
 }
 
 export function useAcademicPerformanceAnalytics() {
   return useQuery({
-    queryKey: ['analytics', 'academic'],
-    queryFn: async () => {
-      return await getAcademicPerformanceAnalytics();
-    },
+    queryKey: queryKeys.analytics.academic(),
+    queryFn: () => getAcademicPerformanceAnalytics(),
   });
 }
 
 export function usePlacementAnalytics() {
   return useQuery({
-    queryKey: ['analytics', 'placement'],
-    queryFn: async () => {
-      return await getPlacementAnalytics();
-    },
+    queryKey: queryKeys.analytics.placement(),
+    queryFn: () => getPlacementAnalytics(),
   });
 }
 
 export function useSystemActivity() {
   return useQuery({
-    queryKey: ['analytics', 'activity'],
-    queryFn: async () => {
-      return await getSystemActivity();
-    },
-    refetchInterval: 30000
+    queryKey: queryKeys.analytics.activity(),
+    queryFn: () => getSystemActivity(),
+    refetchInterval: 30000,
   });
 }
 
 export function useFinancialHealthAnalytics() {
   return useQuery({
-    queryKey: ['analytics', 'financialHealth'],
-    queryFn: async () => {
-      return await getFinancialHealthAnalytics();
-    },
+    queryKey: queryKeys.analytics.financialHealth(),
+    queryFn: () => getFinancialHealthAnalytics(),
   });
 }

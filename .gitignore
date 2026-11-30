@@ -6,7 +6,12 @@ dist
 # Sensitive database backups containing raw credentials / un-sanitized dumps
 docs/source-data-backup.sql
 docs/phase0-diagnostic-output.txt
+backend/prisma/seed.js
+backend/prisma/migrations_backup/
 *.backup
 *.dump
 .vercel
 .env*
+!.env.example
+!backend/.env.example
+!frontend/.env.example

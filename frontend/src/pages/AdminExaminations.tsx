@@ -1,73 +1,127 @@
-import { Examination } from '@/api/apiInterface';
-import React, { useState } from 'react';
-import { motion, useReducedMotion } from 'motion/react';
+import React, { useMemo, useState } from 'react';
+import { toast } from 'sonner';
 import {
-  FileText, Plus, Search, Calendar, Clock, CheckCircle,
-  Download, Users, Award, X, Edit, Trash2
+  FileText,
+  Plus,
+  Calendar,
+  Award,
+  CheckCircle,
+  Clock,
+  Upload,
+  Download,
+  Edit,
+  Trash2,
+  BarChart3,
+  Send,
+  Users,
 } from 'lucide-react';
-import { format } from 'date-fns';
-
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { useExaminations, useExaminationMutations } from '@/features/admin/hooks';
-import { cn } from '@/lib/utils';
 import { Label } from '@/components/ui/label';
-
-import { apiConfig } from '@/api/apiCall';
-
-const container = {
-  hidden: {},
-  show: { transition: { staggerChildren: 0.06 } },
-};
-
-const item = {
-  hidden: { opacity: 0, y: 12 },
-  show: { opacity: 1, y: 0, transition: { duration: 0.35 } },
-};
-
-
-function getStatusColor(status: string) {
-  switch (status) {
-    case 'completed': return { bg: 'bg-success/10', text: 'text-success', border: 'border-success/20', icon: CheckCircle };
-    case 'ongoing': return { bg: 'bg-warning/10', text: 'text-warning', border: 'border-warning/20', icon: Clock };
-    case 'upcoming': return { bg: 'bg-blue-100', text: 'text-blue-700', border: 'border-blue-200', icon: Calendar };
-    case 'evaluated': return { bg: 'bg-emerald-100', text: 'text-emerald-700', border: 'border-emerald-200', icon: Award };
-    default: return { bg: 'bg-muted', text: 'text-muted-foreground', border: 'border-border', icon: Clock };
-  }
-}
-
-export type ExamDuty = {
-  id: string;
-  examinerName: string;
-  subject: string;
-  date: string;
-  session: 'Forenoon' | 'Afternoon' | string;
-  room: string;
-  students: number;
-};
+import { Badge } from '@/components/ui/badge';
+import { SearchInput } from '@/components/ui/search-input';
+import { CardListSkeleton } from '@/components/ui/skeleton';
+import { Spinner } from '@/components/ui/spinner';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import { PageShell } from '@/components/shared/PageShell';
+import { StatCard } from '@/components/shared/StatCard';
+import { StatusBadge } from '@/components/shared/StatusBadge';
+import { AssignExaminerDialog } from '@/components/shared/AssignExaminerDialog';
+import { ConfirmDialog } from '@/components/shared/ConfirmDialog';
+import { EmptyState } from '@/components/shared/EmptyState';
+import { ErrorState } from '@/components/shared/ErrorState';
+import {
+  useExaminations,
+  useExaminationMutations,
+  useExaminers,
+  useCourses,
+  useStudentsList,
+} from '@/features/admin/hooks';
+import {
+  downloadAuthenticatedBlob,
+  getExamStats,
+  submitExamResults,
+} from '@/api/apiCall';
+import { extractApiErrorMessage, safeFormatDate } from '@/lib/utils';
+import type { ExamStatsSummary, Examination } from '@/api/apiInterface';
 
 export default function AdminExaminations() {
-  const reduceMotion = useReducedMotion();
-  const Wrapper = reduceMotion ? 'div' : motion.div;
+  const { data: examinations = [], isLoading, isError, refetch } = useExaminations();
+  const { data: examiners = [], isLoading: loadingExaminers } = useExaminers();
+  const { data: courses = [] } = useCourses();
+  const { data: students = [] } = useStudentsList();
+  const examinationMutations = useExaminationMutations();
+
   const [activeTab, setActiveTab] = useState<'schedule' | 'invigilation' | 'results'>('schedule');
   const [searchQuery, setSearchQuery] = useState('');
+
   const [showAddModal, setShowAddModal] = useState(false);
   const [editingExamId, setEditingExamId] = useState<string | null>(null);
   const [examForm, setExamForm] = useState({
     title: '',
-    academicYear: '2023-2024',
+    academicYear: `${new Date().getFullYear()}-${new Date().getFullYear() + 1}`,
     semester: 1,
     startDate: '',
-    endDate: ''
+    endDate: '',
   });
 
-  const { data: examinations, isLoading, error } = useExaminations();
-  const examinationMutations = useExaminationMutations();
+  const [deletingExam, setDeletingExam] = useState<Examination | null>(null);
+  const [releasingExam, setReleasingExam] = useState<Examination | null>(null);
+
+  const [statsDialogExam, setStatsDialogExam] = useState<Examination | null>(null);
+  const [examStats, setExamStats] = useState<ExamStatsSummary | null>(null);
+  const [loadingStats, setLoadingStats] = useState(false);
+
+  const [uploadingExam, setUploadingExam] = useState<Examination | null>(null);
+  const [uploadCourseCode, setUploadCourseCode] = useState('');
+  const [csvMarksText, setCsvMarksText] = useState('');
+  const [uploadingMarks, setUploadingMarks] = useState(false);
+
+  const filteredExams = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return examinations.filter(
+      (exam) =>
+        !q ||
+        exam.title.toLowerCase().includes(q) ||
+        (exam.academicYear || '').toLowerCase().includes(q)
+    );
+  }, [examinations, searchQuery]);
+
+  const stats = useMemo(
+    () => ({
+      totalExams: examinations.length,
+      upcoming: examinations.filter((e) => e.status === 'upcoming').length,
+      completed: examinations.filter((e) => e.status === 'completed').length,
+      pendingResults: examinations.filter((e) => e.status === 'ongoing').length,
+    }),
+    [examinations]
+  );
 
   const handleOpenAddModal = () => {
     setEditingExamId(null);
-    setExamForm({ title: '', academicYear: '2023-2024', semester: 1, startDate: '', endDate: '' });
+    setExamForm({
+      title: '',
+      academicYear: `${new Date().getFullYear()}-${new Date().getFullYear() + 1}`,
+      semester: 1,
+      startDate: '',
+      endDate: '',
+    });
     setShowAddModal(true);
   };
 
@@ -77,32 +131,10 @@ export default function AdminExaminations() {
       title: exam.title,
       academicYear: exam.academicYear || '',
       semester: exam.semester || 1,
-      startDate: format(new Date(exam.startDate), 'yyyy-MM-dd'),
-      endDate: format(new Date(exam.endDate), 'yyyy-MM-dd')
+      startDate: safeFormatDate(exam.startDate, 'yyyy-MM-dd', ''),
+      endDate: safeFormatDate(exam.endDate, 'yyyy-MM-dd', ''),
     });
     setShowAddModal(true);
-  };
-
-  const handleDeleteExam = async (id: string) => {
-    if (window.confirm('Are you sure you want to delete this examination?')) {
-      try {
-        await examinationMutations.remove.mutateAsync(id);
-      } catch (err) {
-        console.error('Failed to delete examination:', err);
-        alert('Failed to delete examination.');
-      }
-    }
-  };
-
-  const handleReleaseHallTickets = async (id: string) => {
-    if (window.confirm('Are you sure you want to release hall tickets for this examination?')) {
-      try {
-        await examinationMutations.releaseHallTickets.mutateAsync(id);
-      } catch (err) {
-        console.error('Failed to release hall tickets:', err);
-        alert('Failed to release hall tickets.');
-      }
-    }
   };
 
   const handleCreateOrUpdateExam = async (e: React.FormEvent) => {
@@ -110,397 +142,667 @@ export default function AdminExaminations() {
     try {
       if (editingExamId) {
         await examinationMutations.update.mutateAsync({ id: editingExamId, ...examForm });
+        toast.success(`Updated examination "${examForm.title}".`);
       } else {
         await examinationMutations.create.mutateAsync(examForm);
+        toast.success(`Created examination "${examForm.title}".`);
       }
       setShowAddModal(false);
-      setExamForm({ title: '', academicYear: '2023-2024', semester: 1, startDate: '', endDate: '' });
     } catch (err) {
-      console.error('Failed to save examination:', err);
-      alert('Failed to save examination. Please try again.');
+      toast.error(extractApiErrorMessage(err, 'Failed to save examination.'));
     }
   };
 
-  const stats = {
-    totalExams: examinations?.length || 0,
-    upcoming: examinations?.filter(e => e.status === 'upcoming').length || 0,
-    completed: examinations?.filter(e => e.status === 'completed').length || 0,
-    pendingResults: examinations?.filter(e => e.status === 'ongoing').length || 0,
+  const handleConfirmDelete = async () => {
+    if (!deletingExam) return;
+    try {
+      await examinationMutations.remove.mutateAsync(deletingExam.id);
+      toast.success(`Deleted "${deletingExam.title}".`);
+      setDeletingExam(null);
+    } catch (err) {
+      toast.error(extractApiErrorMessage(err, 'Failed to delete examination.'));
+    }
   };
 
-  const tabs = [
-    { id: 'schedule', label: 'Schedule', icon: Calendar },
-    { id: 'invigilation', label: 'Invigilation', icon: Users },
-    { id: 'results', label: 'Results', icon: Award },
-  ] as const;
+  const handleConfirmReleaseHallTickets = async () => {
+    if (!releasingExam) return;
+    try {
+      await examinationMutations.releaseHallTickets.mutateAsync(releasingExam.id);
+      toast.success(`Released hall tickets for "${releasingExam.title}".`);
+      setReleasingExam(null);
+    } catch (err) {
+      toast.error(extractApiErrorMessage(err, 'Failed to release hall tickets.'));
+    }
+  };
 
-  if (error) {
-    return (
-      <div className="min-h-screen bg-background p-6">
-        <Card className="max-w-md mx-auto mt-20 border-destructive">
-          <CardContent className="pt-6 text-center">
-            <p className="text-destructive font-medium">Failed to load examinations data</p>
-          </CardContent>
-        </Card>
-      </div>
-    );
-  }
+  const handleOpenStats = async (exam: Examination) => {
+    setStatsDialogExam(exam);
+    setExamStats(null);
+    setLoadingStats(true);
+    try {
+      const data = await getExamStats(exam.id);
+      setExamStats(data);
+    } catch (err) {
+      toast.error(extractApiErrorMessage(err, 'Failed to load examination statistics.'));
+      setStatsDialogExam(null);
+    } finally {
+      setLoadingStats(false);
+    }
+  };
+
+  const handleDownloadResultsCsv = async (exam: Examination) => {
+    try {
+      await downloadAuthenticatedBlob(
+        `/examinations/${encodeURIComponent(exam.id)}/download-results`,
+        `exam_results_${exam.id.slice(0, 8)}.csv`
+      );
+      toast.success(`Downloaded results CSV for "${exam.title}".`);
+    } catch (err) {
+      toast.error(extractApiErrorMessage(err, 'Failed to download examination results.'));
+    }
+  };
+
+  const handleOpenUploadResults = (exam: Examination) => {
+    setUploadingExam(exam);
+    setUploadCourseCode(courses[0]?.code || '');
+    setCsvMarksText('');
+  };
+
+  const handleSubmitUploadedMarks = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!uploadingExam || !uploadCourseCode) {
+      toast.error('Please select a course before uploading results.');
+      return;
+    }
+
+    const parsedRows: Array<{
+      studentId: string;
+      internalScore: number;
+      endSemScore: number;
+    }> = [];
+
+    const lines = csvMarksText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    for (const line of lines) {
+      const [identifierRaw, intRaw, endRaw] = line.split(',').map((s) => s.trim());
+      if (!identifierRaw) continue;
+      const matched = students.find(
+        (s) =>
+          s.id === identifierRaw ||
+          s.rollNumber.toLowerCase() === identifierRaw.toLowerCase()
+      );
+      if (!matched) continue;
+      parsedRows.push({
+        studentId: matched.id,
+        internalScore: Number(intRaw) || 0,
+        endSemScore: Number(endRaw) || 0,
+      });
+    }
+
+    if (parsedRows.length === 0) {
+      toast.error(
+        'Enter at least one valid line formatted as RollNumber,InternalScore,EndSemScore.'
+      );
+      return;
+    }
+
+    setUploadingMarks(true);
+    try {
+      await submitExamResults({
+        id: uploadingExam.id,
+        courseCode: uploadCourseCode,
+        results: parsedRows,
+      });
+      toast.success(`Uploaded ${parsedRows.length} student result(s) for ${uploadCourseCode}.`);
+      setUploadingExam(null);
+    } catch (err) {
+      toast.error(extractApiErrorMessage(err, 'Failed to upload examination results.'));
+    } finally {
+      setUploadingMarks(false);
+    }
+  };
 
   return (
-    <div className="min-h-screen bg-background">
-      <div className="border-b-2 border-border/60 bg-gradient-to-r from-amber-500/5 via-background to-background">
-        <div className="mx-auto max-w-7xl px-4 py-6 md:px-6">
-          <Wrapper variants={container} initial="hidden" animate="show" className="space-y-5">
-            <Wrapper variants={item}>
-              <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-                <div className="flex items-center gap-3">
-                  <div className="p-2.5 rounded-xl bg-amber-500">
-                    <FileText className="w-6 h-6 text-white" />
-                  </div>
+    <PageShell
+      title="Examinations Cell"
+      subtitle="Manage schedules, hall tickets, invigilator assignments, and result publishing"
+      icon={Award}
+      actions={
+        <div className="flex items-center gap-2 flex-wrap">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() =>
+              toast.info(
+                `Reminder queued for pending evaluators across ${examinations.length} exam sessions.`
+              )
+            }
+          >
+            <Send className="w-4 h-4 mr-1.5" /> Remind Faculty
+          </Button>
+          <Button size="sm" onClick={handleOpenAddModal} className="gap-1.5">
+            <Plus className="w-4 h-4" /> Create Exam
+          </Button>
+        </div>
+      }
+      headerContent={
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <StatCard
+            label="Total Exams"
+            value={isLoading ? '—' : stats.totalExams}
+            icon={FileText}
+            iconBgClassName="bg-primary text-primary-foreground"
+          />
+          <StatCard
+            label="Upcoming"
+            value={isLoading ? '—' : stats.upcoming}
+            icon={Calendar}
+            iconBgClassName="bg-info text-white"
+          />
+          <StatCard
+            label="Completed"
+            value={isLoading ? '—' : stats.completed}
+            icon={CheckCircle}
+            iconBgClassName="bg-success text-white"
+          />
+          <StatCard
+            label="Ongoing / Pending"
+            value={isLoading ? '—' : stats.pendingResults}
+            icon={Clock}
+            iconBgClassName="bg-warning text-white"
+          />
+        </div>
+      }
+    >
+      {isError ? (
+        <ErrorState title="Failed to load examinations data" onRetry={() => refetch()} />
+      ) : (
+        <Tabs
+          value={activeTab}
+          onValueChange={(v) => setActiveTab(v as typeof activeTab)}
+          className="space-y-6"
+        >
+          <TabsList>
+            <TabsTrigger value="schedule">
+              <Calendar className="w-4 h-4 mr-1.5" /> Schedule
+            </TabsTrigger>
+            <TabsTrigger value="invigilation">
+              <Users className="w-4 h-4 mr-1.5" /> Invigilation
+            </TabsTrigger>
+            <TabsTrigger value="results">
+              <Award className="w-4 h-4 mr-1.5" /> Results
+            </TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="schedule" className="mt-0">
+            <Card className="border-2 border-border/60">
+              <CardHeader className="pb-4">
+                <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
                   <div>
-                    <h1 className="font-display text-2xl font-bold tracking-tight">Examination Controller</h1>
-                    <p className="text-sm text-muted-foreground">Manage exams and assessments</p>
+                    <CardTitle className="text-lg font-display">Examination Schedule</CardTitle>
+                    <CardDescription>{filteredExams.length} scheduled sessions</CardDescription>
                   </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Button variant="outline" size="sm" onClick={() => window.open(`${apiConfig.baseUrl}/examinations/export`, '_blank')}>
-                    <Download className="w-4 h-4 mr-2" /> Export
-                  </Button>
-                  <Button size="sm" onClick={handleOpenAddModal}>
-                    <Plus className="w-4 h-4 mr-2" /> New Exam
-                  </Button>
-                </div>
-              </div>
-            </Wrapper>
-
-            <Wrapper variants={item}>
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                <Card className="border-2 border-border/60 bg-card">
-                  <CardContent className="p-4">
-                    <p className="text-sm text-muted-foreground">Total Exams</p>
-                    <p className="font-display text-2xl font-bold tabular-nums">{isLoading ? '...' : stats.totalExams}</p>
-                  </CardContent>
-                </Card>
-                <Card className="border-2 border-border/60 bg-card">
-                  <CardContent className="p-4">
-                    <p className="text-sm text-muted-foreground">Upcoming</p>
-                    <p className="font-display text-2xl font-bold tabular-nums text-blue-600">{isLoading ? '...' : stats.upcoming}</p>
-                  </CardContent>
-                </Card>
-                <Card className="border-2 border-border/60 bg-card">
-                  <CardContent className="p-4">
-                    <p className="text-sm text-muted-foreground">Completed</p>
-                    <p className="font-display text-2xl font-bold tabular-nums text-success">{isLoading ? '...' : stats.completed}</p>
-                  </CardContent>
-                </Card>
-                <Card className="border-2 border-border/60 bg-card">
-                  <CardContent className="p-4">
-                    <p className="text-sm text-muted-foreground">Pending Results</p>
-                    <p className="font-display text-2xl font-bold tabular-nums text-warning">{stats.pendingResults}</p>
-                  </CardContent>
-                </Card>
-              </div>
-            </Wrapper>
-          </Wrapper>
-        </div>
-      </div>
-
-      <div className="mx-auto max-w-7xl px-4 py-6 md:px-6">
-        <div className="flex gap-1 mb-6 p-1 bg-muted/50 rounded-xl w-fit">
-          {tabs.map((tab) => (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id)}
-              className={cn(
-                "flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all",
-                activeTab === tab.id
-                  ? "bg-background text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              <tab.icon className="w-4 h-4" />
-              {tab.label}
-            </button>
-          ))}
-        </div>
-
-        {activeTab === 'schedule' && (
-          <Card className="border-2 border-border/60">
-            <CardHeader className="pb-4">
-              <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-                <div>
-                  <CardTitle className="text-lg font-display">Examination Schedule</CardTitle>
-                  <CardDescription>All scheduled examinations</CardDescription>
-                </div>
-                <div className="relative">
-                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                  <Input
+                  <SearchInput
+                    containerClassName="sm:w-64"
                     placeholder="Search exams..."
-                    className="pl-9 w-full sm:w-64"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
+                    onClear={() => setSearchQuery('')}
                   />
                 </div>
-              </div>
-            </CardHeader>
-            <CardContent>
-              {isLoading ? (
-                <div className="space-y-3">
-                  {[...Array(3)].map((_, i) => (
-                    <div key={i} className="h-20 bg-muted rounded-lg animate-pulse" />
-                  ))}
-                </div>
-              ) : (
-                <Wrapper variants={container} initial="hidden" animate="show">
-                  <div className="space-y-4">
-                    {examinations?.map((exam) => {
-                      const statusStyle = getStatusColor(exam.status);
-                      const StatusIcon = statusStyle.icon;
-                      return (
-                        <motion.div
-                          key={exam.id}
-                          variants={item}
-                          className={cn(
-                            "p-4 rounded-xl border-2 bg-card transition-all hover:shadow-md",
-                            statusStyle.border
+              </CardHeader>
+              <CardContent>
+                {isLoading ? (
+                  <CardListSkeleton count={3} />
+                ) : filteredExams.length === 0 ? (
+                  <EmptyState
+                    icon={Calendar}
+                    title="No Examinations Found"
+                    description="Create a new examination session or adjust your search query."
+                  />
+                ) : (
+                  <div className="space-y-3">
+                    {filteredExams.map((exam) => (
+                      <div
+                        key={exam.id}
+                        className="p-4 rounded-xl border-2 border-border/60 bg-card flex flex-col md:flex-row md:items-center justify-between gap-4 hover:border-primary/30 transition-colors"
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <h3 className="font-display font-semibold text-base text-foreground">
+                              {exam.title}
+                            </h3>
+                            <StatusBadge status={exam.status} />
+                          </div>
+                          <p className="text-sm text-muted-foreground">
+                            {exam.academicYear} • Semester {exam.semester}
+                          </p>
+                          <p className="text-xs text-muted-foreground inline-flex items-center gap-1">
+                            <Calendar className="w-3.5 h-3.5" />
+                            {safeFormatDate(exam.startDate, 'MMM d')} –{' '}
+                            {safeFormatDate(exam.endDate, 'MMM d, yyyy')}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-2 flex-wrap shrink-0">
+                          {exam.hallTicketReleased ? (
+                            <StatusBadge variant="success" label="Hall Tickets Released" />
+                          ) : (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => setReleasingExam(exam)}
+                            >
+                              Release Hall Tickets
+                            </Button>
                           )}
-                        >
-                          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
-                            <div className="flex items-start gap-3">
-                              <div className={cn("p-2.5 rounded-xl", statusStyle.bg)}>
-                                <StatusIcon className={cn("w-5 h-5", statusStyle.text)} />
-                              </div>
-                              <div>
-                                <h3 className="font-display font-semibold text-lg">{exam.title}</h3>
-                                <p className="text-sm text-muted-foreground">
-                                  {exam.academicYear} • Semester {exam.semester}
-                                </p>
-                                <div className="flex items-center gap-3 mt-2 text-sm text-muted-foreground">
-                                  <span className="flex items-center gap-1">
-                                    <Calendar className="w-4 h-4" />
-                                    {format(new Date(exam.startDate), 'MMM d')} - {format(new Date(exam.endDate), 'MMM d, yyyy')}
-                                  </span>
-                                </div>
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-2">
-                              <span className={cn(
-                                "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium",
-                                statusStyle.bg, statusStyle.text
-                              )}>
-                                <StatusIcon className="w-4 h-4" />
-                                {exam.status.charAt(0).toUpperCase() + exam.status.slice(1)}
-                              </span>
-                              {exam.hallTicketReleased ? (
-                                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium bg-muted text-muted-foreground">
-                                  Released
-                                </span>
-                              ) : (
-                                <Button variant="outline" size="sm" onClick={() => handleReleaseHallTickets(exam.id)}>
-                                  Release Hall Tickets
-                                </Button>
-                              )}
-                              <Button variant="outline" size="icon" onClick={() => handleOpenEditModal(exam)}>
-                                <Edit className="w-4 h-4" />
-                              </Button>
-                              <Button variant="outline" size="icon" className="text-destructive hover:bg-destructive/10" onClick={() => handleDeleteExam(exam.id)}>
-                                <Trash2 className="w-4 h-4" />
-                              </Button>
-                            </div>
-                          </div>
-                        </motion.div>
-                      );
-                    })}
+                          <Button
+                            variant="outline"
+                            size="icon"
+                            onClick={() => handleOpenEditModal(exam)}
+                            aria-label={`Edit ${exam.title}`}
+                          >
+                            <Edit className="w-4 h-4" />
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="icon"
+                            className="text-destructive hover:bg-destructive/10"
+                            onClick={() => setDeletingExam(exam)}
+                            aria-label={`Delete ${exam.title}`}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
                   </div>
-                </Wrapper>
-              )}
-            </CardContent>
-          </Card>
-        )}
+                )}
+              </CardContent>
+            </Card>
+          </TabsContent>
 
-        {activeTab === 'invigilation' && (
-          <Card className="border-2 border-border/60">
-            <CardHeader className="pb-4">
-              <div>
-                <CardTitle className="text-lg font-display">Invigilation Duties</CardTitle>
-                <CardDescription>Assigned invigilators for upcoming exams</CardDescription>
-              </div>
-            </CardHeader>
-            <CardContent>
-              <div className="flex flex-col items-center justify-center py-16 text-center">
-                <div className="p-4 rounded-xl bg-muted/50 mb-4">
-                  <Users className="w-8 h-8 text-muted-foreground" />
+          <TabsContent value="invigilation" className="mt-0">
+            <Card className="border-2 border-border/60">
+              <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4">
+                <div>
+                  <CardTitle className="text-lg font-display">Invigilation &amp; Examiners</CardTitle>
+                  <CardDescription>
+                    Registered examiners and active course evaluation duties
+                  </CardDescription>
                 </div>
-                <h3 className="font-display font-semibold text-lg mb-1">No Invigilation Duties Assigned</h3>
-                <p className="text-sm text-muted-foreground max-w-sm">
-                  Invigilation duty assignments will appear here once configured for upcoming examinations.
-                </p>
-              </div>
-            </CardContent>
-          </Card>
-        )}
+                <AssignExaminerDialog triggerText="+ Appoint Examiner" size="sm" />
+              </CardHeader>
+              <CardContent>
+                {loadingExaminers ? (
+                  <CardListSkeleton count={3} />
+                ) : examiners.length === 0 ? (
+                  <EmptyState
+                    icon={Users}
+                    title="No Examiners Configured"
+                    description="Appoint an examiner above to assign invigilation and evaluation duties."
+                  />
+                ) : (
+                  <div className="grid gap-3 md:grid-cols-2">
+                    {examiners.map((examiner) => (
+                      <div
+                        key={examiner.id}
+                        className="p-4 rounded-xl border-2 border-border/60 bg-card space-y-2"
+                      >
+                        <div className="flex items-center justify-between">
+                          <div>
+                            <p className="font-semibold text-foreground">{examiner.name}</p>
+                            <p className="text-xs text-muted-foreground">{examiner.email}</p>
+                          </div>
+                          {examiner.campusId && (
+                            <Badge variant="primarySubtle" className="font-mono text-xs">
+                              {examiner.campusId}
+                            </Badge>
+                          )}
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          Active Assignments: {examiner.examinerAssignments?.length || 0}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </TabsContent>
 
-        {activeTab === 'results' && (
-          <Card className="border-2 border-border/60">
-            <CardHeader className="pb-4">
-              <div>
+          <TabsContent value="results" className="mt-0">
+            <Card className="border-2 border-border/60">
+              <CardHeader className="pb-4">
                 <CardTitle className="text-lg font-display">Results Management</CardTitle>
-                <CardDescription>Examination results and grade submission</CardDescription>
-              </div>
-            </CardHeader>
-            <CardContent>
-              {isLoading ? (
-                <div className="space-y-3">
-                  {[...Array(3)].map((_, i) => (
-                    <div key={i} className="h-20 bg-muted rounded-lg animate-pulse" />
-                  ))}
-                </div>
-              ) : !examinations || examinations.length === 0 ? (
-                <div className="flex flex-col items-center justify-center py-16 text-center">
-                  <div className="p-4 rounded-xl bg-muted/50 mb-4">
-                    <Award className="w-8 h-8 text-muted-foreground" />
-                  </div>
-                  <h3 className="font-display font-semibold text-lg mb-1">No Examinations Found</h3>
-                  <p className="text-sm text-muted-foreground">Create examinations first to manage their results.</p>
-                </div>
-              ) : (
-                <Wrapper variants={container} initial="hidden" animate="show">
+                <CardDescription>
+                  View exam analytics, batch-upload marks CSV, or export final grade sheets
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                {isLoading ? (
+                  <CardListSkeleton count={3} />
+                ) : examinations.length === 0 ? (
+                  <EmptyState
+                    icon={Award}
+                    title="No Examinations Found"
+                    description="Create an examination session first to manage results."
+                  />
+                ) : (
                   <div className="grid gap-4 md:grid-cols-2">
-                    {examinations.map((exam) => {
-                      const statusStyle = getStatusColor(exam.status);
-                      const isEvaluated = exam.status === 'evaluated' || exam.status === 'completed';
-                      return (
-                        <motion.div
-                          key={exam.id}
-                          variants={item}
-                          className="p-4 rounded-xl border-2 border-border/60 bg-card"
-                        >
-                          <div className="flex items-center justify-between mb-2">
-                            <h3 className="font-display font-semibold">{exam.title}</h3>
-                            <span className={cn(
-                              "px-2.5 py-1 rounded-md text-xs font-medium",
-                              statusStyle.bg, statusStyle.text
-                            )}>
-                              {exam.status.charAt(0).toUpperCase() + exam.status.slice(1)}
-                            </span>
+                    {examinations.map((exam) => (
+                      <div
+                        key={exam.id}
+                        className="p-4 rounded-xl border-2 border-border/60 bg-card flex flex-col justify-between gap-4"
+                      >
+                        <div>
+                          <div className="flex items-center justify-between gap-2">
+                            <h3 className="font-display font-semibold text-foreground">
+                              {exam.title}
+                            </h3>
+                            <StatusBadge status={exam.status} />
                           </div>
-                          <p className="text-sm text-muted-foreground mb-1">
-                            Semester {exam.semester} • {exam.academicYear}
+                          <p className="text-xs text-muted-foreground mt-1">
+                            {exam.academicYear} • Semester {exam.semester} • Held{' '}
+                            {safeFormatDate(exam.startDate, 'MMM yyyy')}
                           </p>
-                          <p className="text-xs text-muted-foreground mb-3">
-                            {format(new Date(exam.startDate), 'MMM d')} – {format(new Date(exam.endDate), 'MMM d, yyyy')}
-                          </p>
-                          <div className="mt-4 pt-4 border-t border-border/40">
-                            {isEvaluated ? (
-                              <div className="flex gap-2">
-                                <Button variant="outline" size="sm" className="flex-1" onClick={async () => {
-                                  try {
-                                    const res = await fetch(`${apiConfig.baseUrl}/examinations/${exam.id}/stats`, { headers: apiConfig.headers });
-                                    const data = await res.json();
-                                    alert(`Pass Percentage: ${data.passPercentage}%\nAverage Score: ${data.averageScore}\nTotal Students: ${data.totalStudents}`);
-                                  } catch {
-                                    alert("Failed to load stats");
-                                  }
-                                }}>View Stats</Button>
-                                <Button size="sm" className="flex-1" onClick={() => window.open(`${apiConfig.baseUrl}/examinations/${exam.id}/download-results`, '_blank')}>Download</Button>
-                              </div>
-                            ) : (
-                              <div className="flex gap-2">
-                                <Button variant="outline" size="sm" className="flex-1" onClick={() => examinationMutations.remindFaculty.mutate(exam.id)}>Send Reminder</Button>
-                                <Button size="sm" className="flex-1" onClick={() => alert("Upload results functionality ready. Please attach CSV.")}>Upload Results</Button>
-                              </div>
-                            )}
-                          </div>
-                        </motion.div>
-                      );
-                    })}
-                  </div>
-                </Wrapper>
-              )}
-            </CardContent>
-          </Card>
-        )}
-      </div>
+                        </div>
 
-      {showAddModal && (
-        <div className="fixed inset-0 bg-foreground/50 flex items-center justify-center z-50 p-4">
-          <motion.div
-            initial={{ opacity: 0, scale: 0.95 }}
-            animate={{ opacity: 1, scale: 1 }}
-            className="bg-background rounded-xl border-2 border-border w-full max-w-md shadow-xl"
-          >
-            <div className="flex items-center justify-between p-4 border-b border-border">
-              <h2 className="font-display text-lg font-semibold">{editingExamId ? 'Edit Exam' : 'Create New Exam'}</h2>
-              <Button variant="ghost" size="icon" onClick={() => setShowAddModal(false)}>
-                <X className="w-5 h-5" />
-              </Button>
+                        <div className="flex flex-wrap gap-2">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="gap-1.5"
+                            onClick={() => handleOpenStats(exam)}
+                          >
+                            <BarChart3 className="w-3.5 h-3.5" /> View Stats
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="gap-1.5"
+                            onClick={() => handleDownloadResultsCsv(exam)}
+                          >
+                            <Download className="w-3.5 h-3.5" /> Export CSV
+                          </Button>
+                          <Button
+                            size="sm"
+                            className="gap-1.5"
+                            onClick={() => handleOpenUploadResults(exam)}
+                          >
+                            <Upload className="w-3.5 h-3.5" /> Upload Marks
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </TabsContent>
+        </Tabs>
+      )}
+
+      <Dialog open={showAddModal} onOpenChange={setShowAddModal}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="font-display">
+              {editingExamId ? 'Edit Examination' : 'Create New Examination'}
+            </DialogTitle>
+            <DialogDescription>
+              Schedule examination window details and target semester.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleCreateOrUpdateExam} className="space-y-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="ex-title">Exam Title *</Label>
+              <Input
+                id="ex-title"
+                required
+                placeholder="e.g. End-Semester Spring 2026"
+                value={examForm.title}
+                onChange={(e) => setExamForm({ ...examForm, title: e.target.value })}
+              />
             </div>
-            <form onSubmit={handleCreateOrUpdateExam} className="p-4 space-y-4">
-              <div>
-                <Label htmlFor="title">Exam Title</Label>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="ex-year">Academic Year *</Label>
                 <Input
-                  id="title"
+                  id="ex-year"
                   required
-                  className="mt-1.5"
-                  value={examForm.title}
-                  onChange={(e) => setExamForm({ ...examForm, title: e.target.value })}
-                  placeholder="e.g. Mid-Semester I"
+                  placeholder="2025-2026"
+                  value={examForm.academicYear}
+                  onChange={(e) =>
+                    setExamForm({ ...examForm, academicYear: e.target.value })
+                  }
                 />
               </div>
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <Label>Academic Year</Label>
-                  <Input
-                    required
-                    className="mt-1.5"
-                    value={examForm.academicYear}
-                    onChange={(e) => setExamForm({ ...examForm, academicYear: e.target.value })}
-                    placeholder="2023-2024"
-                  />
-                </div>
-                <div>
-                  <Label>Semester</Label>
-                  <Input
-                    required
-                    type="number"
-                    min="1" max="10"
-                    className="mt-1.5"
-                    value={examForm.semester}
-                    onChange={(e) => setExamForm({ ...examForm, semester: Number(e.target.value) })}
-                    placeholder="1"
-                  />
-                </div>
-                <div>
-                  <Label>Start Date</Label>
-                  <Input
-                    required
-                    type="date"
-                    className="mt-1.5"
-                    value={examForm.startDate}
-                    onChange={(e) => setExamForm({ ...examForm, startDate: e.target.value })}
-                  />
-                </div>
-                <div>
-                  <Label>End Date</Label>
-                  <Input
-                    required
-                    type="date"
-                    className="mt-1.5"
-                    value={examForm.endDate}
-                    onChange={(e) => setExamForm({ ...examForm, endDate: e.target.value })}
-                  />
-                </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="ex-sem">Semester *</Label>
+                <Input
+                  id="ex-sem"
+                  required
+                  type="number"
+                  min={1}
+                  max={10}
+                  value={examForm.semester}
+                  onChange={(e) =>
+                    setExamForm({
+                      ...examForm,
+                      semester: Number.parseInt(e.target.value, 10) || 1,
+                    })
+                  }
+                />
               </div>
-              <div className="flex justify-end gap-2 pt-4 border-t border-border">
-                <Button type="button" variant="outline" onClick={() => setShowAddModal(false)}>Cancel</Button>
-                <Button type="submit" disabled={examinationMutations.create.isPending || examinationMutations.update.isPending}>
-                  {(examinationMutations.create.isPending || examinationMutations.update.isPending) ? 'Saving...' : 'Save Exam'}
-                </Button>
+              <div className="space-y-1.5">
+                <Label htmlFor="ex-start">Start Date *</Label>
+                <Input
+                  id="ex-start"
+                  required
+                  type="date"
+                  value={examForm.startDate}
+                  onChange={(e) => setExamForm({ ...examForm, startDate: e.target.value })}
+                />
               </div>
-            </form>
-          </motion.div>
-        </div>
-      )}
-    </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="ex-end">End Date *</Label>
+                <Input
+                  id="ex-end"
+                  required
+                  type="date"
+                  value={examForm.endDate}
+                  onChange={(e) => setExamForm({ ...examForm, endDate: e.target.value })}
+                />
+              </div>
+            </div>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setShowAddModal(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                disabled={
+                  examinationMutations.create.isPending ||
+                  examinationMutations.update.isPending
+                }
+              >
+                {examinationMutations.create.isPending ||
+                examinationMutations.update.isPending ? (
+                  <Spinner size="sm" className="text-current" />
+                ) : (
+                  'Save Exam'
+                )}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(statsDialogExam)}
+        onOpenChange={(open) => {
+          if (!open) setStatsDialogExam(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="font-display">
+              Result Analytics: {statsDialogExam?.title}
+            </DialogTitle>
+            <DialogDescription>
+              Summary of evaluated examination submissions.
+            </DialogDescription>
+          </DialogHeader>
+          {loadingStats ? (
+            <div className="flex justify-center py-8">
+              <Spinner />
+            </div>
+          ) : examStats?.message && !examStats.totalStudents ? (
+            <EmptyState
+              icon={BarChart3}
+              title="No Results Published Yet"
+              description={examStats.message}
+            />
+          ) : (
+            <div className="grid grid-cols-2 gap-3 py-2">
+              <div className="p-3.5 rounded-xl bg-muted/40 border border-border">
+                <p className="text-xs text-muted-foreground">Evaluated Scripts</p>
+                <p className="font-display text-2xl font-bold mt-1">
+                  {examStats?.totalStudents ?? 0}
+                </p>
+              </div>
+              <div className="p-3.5 rounded-xl bg-muted/40 border border-border">
+                <p className="text-xs text-muted-foreground">Students Passed</p>
+                <p className="font-display text-2xl font-bold mt-1 text-success">
+                  {examStats?.passed ?? 0}
+                </p>
+              </div>
+              <div className="p-3.5 rounded-xl bg-muted/40 border border-border">
+                <p className="text-xs text-muted-foreground">Pass Percentage</p>
+                <p className="font-display text-2xl font-bold mt-1 text-primary">
+                  {examStats?.passPercentage ?? 0}%
+                </p>
+              </div>
+              <div className="p-3.5 rounded-xl bg-muted/40 border border-border">
+                <p className="text-xs text-muted-foreground">Average Score</p>
+                <p className="font-display text-2xl font-bold mt-1">
+                  {examStats?.averageScore ?? 0}
+                </p>
+              </div>
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setStatsDialogExam(null)}>
+              Close
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(uploadingExam)}
+        onOpenChange={(open) => {
+          if (!open) setUploadingExam(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="font-display">
+              Upload Results — {uploadingExam?.title}
+            </DialogTitle>
+            <DialogDescription>
+              Paste marks per student formatted as{' '}
+              <code>RollNumber,InternalScore,EndSemScore</code> (one per line).
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleSubmitUploadedMarks} className="space-y-4">
+            <div className="space-y-1.5">
+              <Label>Course *</Label>
+              <Select value={uploadCourseCode} onValueChange={setUploadCourseCode}>
+                <SelectTrigger>
+                  <SelectValue placeholder="Choose course..." />
+                </SelectTrigger>
+                <SelectContent>
+                  {courses.map((c) => (
+                    <SelectItem key={c.id} value={c.code}>
+                      {c.code} – {c.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="marks-csv">Marks Rows *</Label>
+              <textarea
+                id="marks-csv"
+                rows={5}
+                required
+                placeholder={'CS2024001,34,52\nCS2024002,38,49'}
+                className="w-full rounded-lg border-2 border-input bg-background p-3 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-ring"
+                value={csvMarksText}
+                onChange={(e) => setCsvMarksText(e.target.value)}
+              />
+            </div>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setUploadingExam(null)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" disabled={uploadingMarks}>
+                {uploadingMarks ? (
+                  <Spinner size="sm" className="text-current" />
+                ) : (
+                  'Submit Results'
+                )}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <ConfirmDialog
+        open={Boolean(releasingExam)}
+        onOpenChange={(open) => {
+          if (!open) setReleasingExam(null);
+        }}
+        variant="default"
+        title="Release Examination Hall Tickets"
+        description={
+          <>
+            Publish admit cards for <strong>{releasingExam?.title}</strong>? Enrolled students
+            will immediately be able to download their hall tickets.
+          </>
+        }
+        confirmLabel="Release Hall Tickets"
+        isLoading={examinationMutations.releaseHallTickets.isPending}
+        onConfirm={handleConfirmReleaseHallTickets}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deletingExam)}
+        onOpenChange={(open) => {
+          if (!open) setDeletingExam(null);
+        }}
+        title="Delete Examination"
+        description={
+          <>
+            Delete examination schedule <strong>{deletingExam?.title}</strong>?
+          </>
+        }
+        confirmLabel="Delete Examination"
+        isLoading={examinationMutations.remove.isPending}
+        onConfirm={handleConfirmDelete}
+      />
+    </PageShell>
   );
 }

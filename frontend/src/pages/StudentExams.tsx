@@ -1,106 +1,168 @@
 import React from 'react';
-import { motion, useReducedMotion } from 'motion/react';
-import { FileText, Calendar, Download, Award, TrendingUp, CheckCircle } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { toast } from 'sonner';
 import { format } from 'date-fns';
-
+import { FileText, Calendar, Download, Award, TrendingUp, CheckCircle } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { useStudentGrades, useExaminations } from '@/features/student/hooks';
-
-const container = {
-  hidden: {},
-  show: { transition: { staggerChildren: 0.08 } },
-} as const;
-
-const item = {
-  hidden: { opacity: 0, y: 16 },
-  show: { opacity: 1, y: 0, transition: { duration: 0.4, ease: [0.25, 0.46, 0.45, 0.94] as const } },
-};
-
-function FeeSkeleton() {
-  return (
-    <div className="animate-pulse space-y-3">
-      <div className="h-20 bg-muted rounded-lg" />
-      <div className="h-20 bg-muted rounded-lg" />
-    </div>
-  );
-}
+import { CardListSkeleton } from '@/components/ui/skeleton';
+import { PageShell } from '@/components/shared/PageShell';
+import { StatCard } from '@/components/shared/StatCard';
+import { StatusBadge } from '@/components/shared/StatusBadge';
+import { EmptyState } from '@/components/shared/EmptyState';
+import { ErrorState } from '@/components/shared/ErrorState';
+import {
+  useStudentGrades,
+  useExaminations,
+  useStudentProfile,
+} from '@/features/student/hooks';
+import { safeFormatDate } from '@/lib/utils';
+import { triggerTextDownload } from '@/lib/timetableUtils';
 
 export default function StudentExams() {
-  const reduceMotion = useReducedMotion();
-  const Wrapper = reduceMotion ? 'div' : motion.div;
-  const { data: grades, isLoading: isLoadingGrades } = useStudentGrades();
-  const { data: examinations, isLoading: isLoadingExams } = useExaminations();
+  const navigate = useNavigate();
+  const { data: profile } = useStudentProfile();
+  const {
+    data: grades = [],
+    isLoading: isLoadingGrades,
+    isError: gradesError,
+    refetch: refetchGrades,
+  } = useStudentGrades();
+  const {
+    data: examinations = [],
+    isLoading: isLoadingExams,
+    isError: examsError,
+    refetch: refetchExams,
+  } = useExaminations();
 
-  const gradesData = grades || [];
-  const examsData = examinations || [];
+  const latestRecord = grades[0];
+  const cgpa = latestRecord?.cgpa || 0;
+  const totalCredits = latestRecord?.totalCredits || 0;
+  const subjects = latestRecord?.subjects || [];
 
-  const cgpa = gradesData[0]?.cgpa || 0;
-  const totalCredits = gradesData[0]?.totalCredits || 0;
-  const subjects = gradesData[0]?.subjects || [];
+  const handleDownloadMarksheet = () => {
+    if (!latestRecord || subjects.length === 0) {
+      toast.info('Your semester marksheet will be available once grades are published.');
+      return;
+    }
+    const content = [
+      'CAMPUSONE ERP — PROVISIONAL SEMESTER MARKSHEET',
+      '='.repeat(58),
+      `Student   : ${profile?.name || 'Student'} (${profile?.rollNumber || 'N/A'})`,
+      `Semester  : ${latestRecord.semester ?? profile?.semester ?? 'N/A'}`,
+      `SGPA/CGPA : ${cgpa.toFixed(2)}  |  Credits: ${totalCredits}`,
+      '-'.repeat(58),
+      ...subjects.map(
+        (s) =>
+          `${s.subjectCode.padEnd(10)} ${s.subjectName.padEnd(28)} Grade: ${s.grade} (${s.gradePoint} pts, ${s.credits} cr)`
+      ),
+      '='.repeat(58),
+      `Issued On : ${format(new Date(), 'PPpp')}`,
+    ].join('\n');
+
+    triggerTextDownload(
+      `marksheet_${profile?.rollNumber || 'student'}_sem${latestRecord.semester ?? ''}.txt`,
+      content,
+      'text/plain;charset=utf-8'
+    );
+    toast.success('Semester marksheet downloaded.');
+  };
+
+  const handleDownloadTranscript = () => {
+    if (grades.length === 0) {
+      toast.info('No published grade records available for transcript generation.');
+      return;
+    }
+    const content = [
+      'CAMPUSONE ERP — CONSOLIDATED ACADEMIC TRANSCRIPT',
+      '='.repeat(58),
+      `Student    : ${profile?.name || 'Student'}`,
+      `Roll No    : ${profile?.rollNumber || 'N/A'}`,
+      `Department : ${profile?.department || 'N/A'}`,
+      `Overall CGPA: ${cgpa.toFixed(2)}`,
+      '',
+      ...grades.flatMap((sem) => [
+        `--- Semester ${sem.semester ?? 'N/A'} (SGPA: ${sem.sgpa ?? sem.cgpa ?? '—'}) ---`,
+        ...(sem.subjects || []).map(
+          (s) => `  ${s.subjectCode} | ${s.subjectName} | Grade ${s.grade} | ${s.credits} Credits`
+        ),
+        '',
+      ]),
+    ].join('\n');
+
+    triggerTextDownload(
+      `transcript_${profile?.rollNumber || 'student'}.txt`,
+      content,
+      'text/plain;charset=utf-8'
+    );
+    toast.success('Consolidated transcript downloaded.');
+  };
+
+  const handleDownloadHallTicket = () => {
+    const released = examinations.filter((e) => e.hallTicketReleased);
+    if (released.length === 0) {
+      toast.info('Hall tickets have not been released by the Examination Cell yet.');
+      return;
+    }
+    const exam = released[0];
+    const content = [
+      'CAMPUSONE ERP — EXAMINATION HALL TICKET',
+      '='.repeat(52),
+      `Examination : ${exam.title}`,
+      `Dates       : ${safeFormatDate(exam.startDate, 'MMM dd, yyyy')} - ${safeFormatDate(exam.endDate, 'MMM dd, yyyy')}`,
+      `Student     : ${profile?.name || 'Student'} (${profile?.campusId || 'N/A'})`,
+      `Roll No     : ${profile?.rollNumber || 'N/A'}`,
+      `Department  : ${profile?.department || 'N/A'}`,
+      '='.repeat(52),
+    ].join('\n');
+
+    triggerTextDownload(
+      `hall_ticket_${profile?.rollNumber || 'student'}.txt`,
+      content,
+      'text/plain;charset=utf-8'
+    );
+    toast.success(`Hall ticket downloaded for "${exam.title}".`);
+  };
+
+  const documentActions = [
+    { label: 'Marksheet', icon: FileText, onClick: handleDownloadMarksheet },
+    { label: 'Certificate', icon: Award, onClick: () => navigate('/student/documents') },
+    { label: 'Hall Ticket', icon: CheckCircle, onClick: handleDownloadHallTicket },
+    { label: 'Transcripts', icon: FileText, onClick: handleDownloadTranscript },
+  ];
 
   return (
-    <div className="min-h-screen bg-background">
-      <div className="border-b-2 border-border/60 bg-gradient-to-r from-primary/5 via-background to-background">
-        <div className="mx-auto max-w-7xl px-4 py-8 md:px-6">
-          <Wrapper variants={container} initial="hidden" animate="show" className="space-y-6">
-            <Wrapper variants={item}>
-              <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-                <div>
-                  <h1 className="font-display text-3xl font-bold tracking-tight">Examinations</h1>
-                  <p className="mt-1 text-muted-foreground">View your grades and upcoming examinations</p>
-                </div>
-              </div>
-            </Wrapper>
-
-            <Wrapper variants={item}>
-              <div className="grid gap-4 md:grid-cols-3">
-                <Card className="border-2 border-border/60 bg-card">
-                  <CardContent className="p-5">
-                    <div className="flex items-center gap-4">
-                      <div className="p-3 rounded-xl bg-primary/10">
-                        <Award className="w-6 h-6 text-primary" />
-                      </div>
-                      <div>
-                        <p className="text-sm text-muted-foreground">CGPA</p>
-                        <p className="font-display text-2xl font-bold">{cgpa.toFixed(2)}</p>
-                      </div>
-                    </div>
-                  </CardContent>
-                </Card>
-                <Card className="border-2 border-border/60 bg-card">
-                  <CardContent className="p-5">
-                    <div className="flex items-center gap-4">
-                      <div className="p-3 rounded-xl bg-success/10">
-                        <TrendingUp className="w-6 h-6 text-success" />
-                      </div>
-                      <div>
-                        <p className="text-sm text-muted-foreground">Credits Earned</p>
-                        <p className="font-display text-2xl font-bold">{totalCredits}</p>
-                      </div>
-                    </div>
-                  </CardContent>
-                </Card>
-                <Card className="border-2 border-border/60 bg-card">
-                  <CardContent className="p-5">
-                    <div className="flex items-center gap-4">
-                      <div className="p-3 rounded-xl bg-info/10">
-                        <Calendar className="w-6 h-6 text-info" />
-                      </div>
-                      <div>
-                        <p className="text-sm text-muted-foreground">Upcoming Exams</p>
-                        <p className="font-display text-2xl font-bold">{examsData.length}</p>
-                      </div>
-                    </div>
-                  </CardContent>
-                </Card>
-              </div>
-            </Wrapper>
-          </Wrapper>
+    <PageShell
+      title="Examinations"
+      subtitle="View your published grade reports, upcoming exam schedules, and admit cards"
+      icon={Award}
+      headerContent={
+        <div className="grid gap-4 md:grid-cols-3">
+          <StatCard
+            label="Cumulative CGPA"
+            value={isLoadingGrades ? '—' : cgpa.toFixed(2)}
+            subtext="Academic performance index"
+            icon={Award}
+            iconBgClassName="bg-primary text-primary-foreground"
+          />
+          <StatCard
+            label="Credits Earned"
+            value={isLoadingGrades ? '—' : totalCredits}
+            subtext="Completed coursework credits"
+            icon={TrendingUp}
+            iconBgClassName="bg-success text-white"
+          />
+          <StatCard
+            label="Scheduled Exams"
+            value={isLoadingExams ? '—' : examinations.length}
+            subtext={`${examinations.filter((e) => e.hallTicketReleased).length} hall tickets released`}
+            icon={Calendar}
+            iconBgClassName="bg-info text-white"
+          />
         </div>
-      </div>
-
-      <div className="mx-auto max-w-7xl px-4 py-8 md:px-6">
+      }
+    >
+      <div className="space-y-6">
         <div className="grid gap-6 lg:grid-cols-2">
           <Card className="border-2 border-border/60">
             <CardHeader>
@@ -112,24 +174,41 @@ export default function StudentExams() {
             </CardHeader>
             <CardContent>
               {isLoadingGrades ? (
-                <FeeSkeleton />
+                <CardListSkeleton count={2} />
+              ) : gradesError ? (
+                <ErrorState
+                  asCard={false}
+                  title="Unable to load grade report"
+                  onRetry={() => refetchGrades()}
+                />
               ) : subjects.length === 0 ? (
-                <div className="text-center py-8">
-                  <FileText className="w-12 h-12 mx-auto text-muted-foreground/50" />
-                  <h3 className="mt-4 text-lg font-semibold">No Grades Available</h3>
-                  <p className="mt-2 text-muted-foreground">Your grades will appear here once published.</p>
-                </div>
+                <EmptyState
+                  icon={FileText}
+                  title="No Grades Available"
+                  description="Your subject grades will appear here once published."
+                />
               ) : (
                 <div className="space-y-3">
                   {subjects.map((subject, index) => (
-                    <div key={index} className="flex items-center justify-between p-3 rounded-lg bg-muted/30">
-                      <div className="flex-1">
-                        <p className="font-medium">{subject.subjectName}</p>
-                        <p className="text-sm text-muted-foreground">{subject.subjectCode} • {subject.credits} credits</p>
+                    <div
+                      key={`${subject.subjectCode}-${index}`}
+                      className="flex items-center justify-between p-3 rounded-xl bg-muted/40 border border-border/40"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-medium text-foreground truncate">
+                          {subject.subjectName}
+                        </p>
+                        <p className="text-sm text-muted-foreground">
+                          {subject.subjectCode} • {subject.credits} credits
+                        </p>
                       </div>
-                      <div className="text-right">
-                        <p className="font-display text-lg font-bold">{subject.grade}</p>
-                        <p className="text-sm text-muted-foreground">{subject.gradePoint} pts</p>
+                      <div className="text-right shrink-0">
+                        <p className="font-display text-lg font-bold text-primary">
+                          {subject.grade}
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                          {subject.gradePoint} pts
+                        </p>
                       </div>
                     </div>
                   ))}
@@ -144,35 +223,43 @@ export default function StudentExams() {
                 <Calendar className="w-5 h-5 text-primary" />
                 Examination Schedule
               </CardTitle>
-              <CardDescription>Upcoming examinations</CardDescription>
+              <CardDescription>Upcoming and ongoing exam sessions</CardDescription>
             </CardHeader>
             <CardContent>
               {isLoadingExams ? (
-                <FeeSkeleton />
-              ) : examsData.length === 0 ? (
-                <div className="text-center py-8">
-                  <Calendar className="w-12 h-12 mx-auto text-muted-foreground/50" />
-                  <h3 className="mt-4 text-lg font-semibold">No Exams Scheduled</h3>
-                  <p className="mt-2 text-muted-foreground">Examination schedule will appear here.</p>
-                </div>
+                <CardListSkeleton count={2} />
+              ) : examsError ? (
+                <ErrorState
+                  asCard={false}
+                  title="Unable to load examination schedule"
+                  onRetry={() => refetchExams()}
+                />
+              ) : examinations.length === 0 ? (
+                <EmptyState
+                  icon={Calendar}
+                  title="No Exams Scheduled"
+                  description="Examination dates and hall tickets will appear here."
+                />
               ) : (
                 <div className="space-y-3">
-                  {examsData.map((exam) => (
-                    <div key={exam.id} className="flex items-center justify-between p-4 rounded-lg border-2 border-border/60">
-                      <div className="flex items-center gap-4">
-                        <div className="p-2.5 rounded-xl bg-warning/10">
+                  {examinations.map((exam) => (
+                    <div
+                      key={exam.id}
+                      className="flex items-center justify-between gap-3 p-4 rounded-xl border-2 border-border/60"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="p-2.5 rounded-xl bg-warning/10 shrink-0">
                           <FileText className="w-5 h-5 text-warning" />
                         </div>
-                        <div>
-                          <p className="font-medium">{exam.title}</p>
+                        <div className="min-w-0">
+                          <p className="font-medium text-foreground truncate">{exam.title}</p>
                           <p className="text-sm text-muted-foreground">
-                            {format(new Date(exam.startDate), 'MMM d')} - {format(new Date(exam.endDate), 'MMM d, yyyy')}
+                            {safeFormatDate(exam.startDate, 'MMM d')} –{' '}
+                            {safeFormatDate(exam.endDate, 'MMM d, yyyy')}
                           </p>
                         </div>
                       </div>
-                      <span className="px-2.5 py-1 rounded-md text-xs font-medium bg-warning/10 text-warning">
-                        {exam.status}
-                      </span>
+                      <StatusBadge status={exam.status} />
                     </div>
                   ))}
                 </div>
@@ -181,31 +268,34 @@ export default function StudentExams() {
           </Card>
         </div>
 
-        <Card className="mt-6 border-2 border-border/60">
+        <Card className="border-2 border-border/60">
           <CardHeader>
             <CardTitle className="text-lg font-display flex items-center gap-2">
               <Download className="w-5 h-5 text-primary" />
-              Download Documents
+              Official Exam & Academic Documents
             </CardTitle>
-            <CardDescription>Get your official documents</CardDescription>
+            <CardDescription>
+              Download released admit cards, marksheets, or request official certificates
+            </CardDescription>
           </CardHeader>
           <CardContent>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              {[
-                { label: 'Marksheet', icon: FileText },
-                { label: 'Certificate', icon: Award },
-                { label: 'Hall Ticket', icon: CheckCircle },
-                { label: 'Transcripts', icon: FileText },
-              ].map((doc, index) => (
-                <Button key={index} variant="outline" className="h-auto py-4 flex-col gap-2">
-                  <doc.icon className="w-5 h-5" />
-                  <span className="text-sm">{doc.label}</span>
+              {documentActions.map((doc) => (
+                <Button
+                  key={doc.label}
+                  type="button"
+                  variant="outline"
+                  className="h-auto py-4 flex-col gap-2 hover:border-primary/40"
+                  onClick={doc.onClick}
+                >
+                  <doc.icon className="w-5 h-5 text-primary" />
+                  <span className="text-sm font-medium">{doc.label}</span>
                 </Button>
               ))}
             </div>
           </CardContent>
         </Card>
       </div>
-    </div>
+    </PageShell>
   );
 }

@@ -1,287 +1,283 @@
-import React, { useState } from 'react';
-import { motion, useReducedMotion } from 'motion/react';
-import { CalendarDays, Send, Clock, CheckCircle2, XCircle, Plus } from 'lucide-react';
-
+import React, { useMemo, useState } from 'react';
+import { differenceInCalendarDays } from 'date-fns';
+import { toast } from 'sonner';
+import { CalendarDays, Plus, CheckCircle2, Clock, Send } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { useFacultyProfile } from '@/features/faculty/hooks';
-import { cn } from '@/lib/utils';
-import type { Faculty } from '@/api/apiInterface';
+import { Label } from '@/components/ui/label';
+import { CardListSkeleton } from '@/components/ui/skeleton';
+import { Spinner } from '@/components/ui/spinner';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import { PageShell } from '@/components/shared/PageShell';
+import { StatCard } from '@/components/shared/StatCard';
+import { StatusBadge } from '@/components/shared/StatusBadge';
+import { EmptyState } from '@/components/shared/EmptyState';
+import { ErrorState } from '@/components/shared/ErrorState';
+import {
+  useFacultyProfile,
+  useFacultyLeaves,
+  useCreateFacultyLeave,
+} from '@/features/faculty/hooks';
+import { extractApiErrorMessage, safeFormatDate } from '@/lib/utils';
 
-const container = {
-  hidden: {},
-  show: { transition: { staggerChildren: 0.06 } },
-};
-
-const item = {
-  hidden: { opacity: 0, y: 12 },
-  show: { opacity: 1, y: 0, transition: { duration: 0.35, ease: [0.25, 0.46, 0.45, 0.94] as const } },
-};
-
-import { getFacultyLeaves } from '@/api/customApi';
-import { useQuery } from '@tanstack/react-query';
-
-const LEAVE_TYPES = ['Casual Leave', 'Sick Leave', 'Earned Leave', 'Maternity Leave', 'Paternity Leave'];
-
-type LeaveRecord = {
-  id: string;
-  type: string;
-  fromDate: string;
-  toDate: string;
-  days?: number;
-  reason: string;
-  status: 'approved' | 'rejected' | 'pending' | string;
-};
+const LEAVE_TYPES = [
+  'Casual Leave',
+  'Medical Leave',
+  'Earned Leave',
+  'Maternity Leave',
+  'Academic Leave',
+] as const;
 
 export default function FacultyLeaves() {
-  const reduceMotion = useReducedMotion();
-  const Wrapper = reduceMotion ? 'div' : motion.div;
-  const { data: profile } = useFacultyProfile();
-  const facultyProfile = profile as Faculty | undefined;
-  const { data: leavesData } = useQuery({
-    queryKey: ['faculty', 'leaves', facultyProfile?.id],
-    queryFn: () => getFacultyLeaves(facultyProfile!.id),
-    enabled: !!facultyProfile?.id,
-  });
-  const leaves = (Array.isArray(leavesData) ? leavesData : []) as LeaveRecord[];
-  
-  const [showForm, setShowForm] = useState(false);
+  const { data: facultyProfile } = useFacultyProfile();
+  const { data: leaves = [], isLoading, isError, refetch } = useFacultyLeaves();
+  const createLeave = useCreateFacultyLeave();
+
+  const [isApplyOpen, setIsApplyOpen] = useState(false);
   const [leaveType, setLeaveType] = useState('');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [reason, setReason] = useState('');
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    setShowForm(false);
-    setLeaveType('');
-    setFromDate('');
-    setToDate('');
-    setReason('');
-  };
+  const computedDays = useMemo(() => {
+    if (!fromDate || !toDate) return 0;
+    const start = new Date(fromDate);
+    const end = new Date(toDate);
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) return 0;
+    return Math.max(1, differenceInCalendarDays(end, start) + 1);
+  }, [fromDate, toDate]);
 
-  const getStatusIcon = (status: string) => {
-    switch (status) {
-      case 'approved':
-        return <CheckCircle2 className="w-4 h-4 text-success" />;
-      case 'rejected':
-        return <XCircle className="w-4 h-4 text-destructive" />;
-      default:
-        return <Clock className="w-4 h-4 text-warning" />;
+  const summary = useMemo(() => {
+    const approvedDays = leaves
+      .filter((l) => l.status === 'approved')
+      .reduce((acc, l) => acc + (l.days || 0), 0);
+    const pendingDays = leaves
+      .filter((l) => l.status === 'pending')
+      .reduce((acc, l) => acc + (l.days || 0), 0);
+    const usedDays = leaves
+      .filter((l) => l.status !== 'rejected')
+      .reduce((acc, l) => acc + (l.days || 0), 0);
+    return { approvedDays, pendingDays, usedDays };
+  }, [leaves]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!leaveType || !fromDate || !toDate || !reason.trim()) {
+      toast.error('Please fill in leave type, start date, end date, and reason.');
+      return;
+    }
+    if (computedDays < 1) {
+      toast.error('End date must be on or after the start date.');
+      return;
+    }
+
+    try {
+      await createLeave.mutateAsync({
+        type: leaveType,
+        fromDate,
+        toDate,
+        days: computedDays,
+        reason: reason.trim(),
+      });
+      toast.success('Leave application submitted for approval.');
+      setIsApplyOpen(false);
+      setLeaveType('');
+      setFromDate('');
+      setToDate('');
+      setReason('');
+    } catch (err) {
+      toast.error(extractApiErrorMessage(err, 'Failed to submit leave request.'));
     }
   };
 
   return (
-    <div className="min-h-screen bg-background">
-      <div className="border-b-2 border-border/60 bg-gradient-to-r from-primary/5 via-background to-background">
-        <div className="mx-auto max-w-7xl px-4 py-6 md:px-6">
-          <Wrapper variants={container} initial="hidden" animate="show" className="space-y-4">
-            <Wrapper variants={item}>
-              <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-                <div>
-                  <h1 className="font-display text-3xl font-bold tracking-tight">Leave Management</h1>
-                  <p className="mt-1 text-muted-foreground">Request and track your leave applications</p>
-                </div>
-                <Button onClick={() => setShowForm(true)} className="gap-2">
-                  <Plus className="w-4 h-4" />
-                  New Request
-                </Button>
-              </div>
-            </Wrapper>
-          </Wrapper>
-        </div>
-      </div>
-
-      <div className="mx-auto max-w-7xl px-4 py-6 md:px-6 space-y-6">
+    <PageShell
+      title="Leave Requests"
+      subtitle="Apply for academic or medical leave and track approval status"
+      icon={CalendarDays}
+      actions={
+        <Button onClick={() => setIsApplyOpen(true)} className="gap-2">
+          <Plus className="w-4 h-4" /> Apply Leave
+        </Button>
+      }
+      headerContent={
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <Card className="border-2 border-border/60">
-            <CardContent className="p-5">
-              <div className="flex items-center justify-between">
-                <span className="text-sm font-medium text-muted-foreground">Leave Balance</span>
-                <div className="p-2 rounded-xl bg-amber-500">
-                  <CalendarDays className="w-5 h-5 text-white" />
-                </div>
-              </div>
-              <div className="mt-3">
-                <span className="font-display text-3xl font-bold tracking-tight tabular-nums">{profile?.leaveBalance || 0}</span>
-                <span className="text-sm text-muted-foreground ml-2">days</span>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card className="border-2 border-border/60">
-            <CardContent className="p-5">
-              <div className="flex items-center justify-between">
-                <span className="text-sm font-medium text-muted-foreground">Approved</span>
-                <div className="p-2 rounded-xl bg-success">
-                  <CheckCircle2 className="w-5 h-5 text-white" />
-                </div>
-              </div>
-              <div className="mt-3">
-                <span className="font-display text-3xl font-bold tracking-tight tabular-nums">{leaves.filter((l) => l.status === 'approved').reduce((acc, l) => acc + (l.days || 0), 0)}</span>
-                <span className="text-sm text-muted-foreground ml-2">days</span>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card className="border-2 border-border/60">
-            <CardContent className="p-5">
-              <div className="flex items-center justify-between">
-                <span className="text-sm font-medium text-muted-foreground">Pending</span>
-                <div className="p-2 rounded-xl bg-warning">
-                  <Clock className="w-5 h-5 text-white" />
-                </div>
-              </div>
-              <div className="mt-3">
-                <span className="font-display text-3xl font-bold tracking-tight tabular-nums text-warning">{leaves.filter((l) => l.status === 'pending').reduce((acc, l) => acc + (l.days || 0), 0)}</span>
-                <span className="text-sm text-muted-foreground ml-2">days</span>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card className="border-2 border-border/60">
-            <CardContent className="p-5">
-              <div className="flex items-center justify-between">
-                <span className="text-sm font-medium text-muted-foreground">Total Used</span>
-                <div className="p-2 rounded-xl bg-primary/80">
-                  <CalendarDays className="w-5 h-5 text-white" />
-                </div>
-              </div>
-              <div className="mt-3">
-                <span className="font-display text-3xl font-bold tracking-tight tabular-nums">{leaves.filter((l) => l.status !== 'rejected').reduce((acc, l) => acc + (l.days || 0), 0)}</span>
-                <span className="text-sm text-muted-foreground ml-2">days</span>
-              </div>
-            </CardContent>
-          </Card>
+          <StatCard
+            label="Leave Balance"
+            value={`${facultyProfile?.leaveBalance ?? 0} days`}
+            subtext="Available annual quota"
+            icon={CalendarDays}
+            iconBgClassName="bg-warning text-white"
+          />
+          <StatCard
+            label="Approved"
+            value={`${summary.approvedDays} days`}
+            subtext="Approved leave duration"
+            icon={CheckCircle2}
+            iconBgClassName="bg-success text-white"
+          />
+          <StatCard
+            label="Pending"
+            value={`${summary.pendingDays} days`}
+            subtext="Awaiting HOD decision"
+            icon={Clock}
+            iconBgClassName="bg-info text-white"
+          />
+          <StatCard
+            label="Total Requested"
+            value={`${summary.usedDays} days`}
+            subtext={`${leaves.length} total applications`}
+            icon={CalendarDays}
+            iconBgClassName="bg-primary text-primary-foreground"
+          />
         </div>
-
-        {showForm && (
-          <motion.div
-            initial={{ opacity: 0, y: -10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -10 }}
-          >
-            <Card className="border-2 border-primary/50 shadow-lg">
-              <CardHeader>
-                <CardTitle className="font-display">New Leave Request</CardTitle>
-                <CardDescription>Submit a new leave application</CardDescription>
-              </CardHeader>
-              <CardContent>
-                <form onSubmit={handleSubmit} className="space-y-4">
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <div className="space-y-2">
-                      <label className="text-sm font-medium text-foreground">Leave Type</label>
-                      <select
-                        value={leaveType}
-                        onChange={(e) => setLeaveType(e.target.value)}
-                        className="w-full h-10 rounded-lg border-2 border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        required
-                      >
-                        <option value="">Select leave type</option>
-                        {LEAVE_TYPES.map(type => (
-                          <option key={type} value={type}>{type}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="space-y-2">
-                      <label className="text-sm font-medium text-foreground">Number of Days</label>
-                      <Input type="number" placeholder="Enter days" min="1" required />
-                    </div>
-                  </div>
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <div className="space-y-2">
-                      <label className="text-sm font-medium text-foreground">From Date</label>
-                      <Input 
-                        type="date" 
-                        value={fromDate}
-                        onChange={(e) => setFromDate(e.target.value)}
-                        required 
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <label className="text-sm font-medium text-foreground">To Date</label>
-                      <Input 
-                        type="date" 
-                        value={toDate}
-                        onChange={(e) => setToDate(e.target.value)}
-                        required 
-                      />
-                    </div>
-                  </div>
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium text-foreground">Reason</label>
-                    <textarea
-                      value={reason}
-                      onChange={(e) => setReason(e.target.value)}
-                      placeholder="Enter reason for leave..."
-                      className="w-full min-h-[100px] rounded-lg border-2 border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring resize-none"
-                      required
-                    />
-                  </div>
-                  <div className="flex justify-end gap-2">
-                    <Button type="button" variant="outline" onClick={() => setShowForm(false)}>
-                      Cancel
-                    </Button>
-                    <Button type="submit" className="gap-2">
-                      <Send className="w-4 h-4" />
-                      Submit Request
-                    </Button>
-                  </div>
-                </form>
-              </CardContent>
-            </Card>
-          </motion.div>
-        )}
-
-        <Card className="border-2 border-border/60">
-          <CardHeader>
-            <CardTitle className="font-display">Leave History</CardTitle>
-            <CardDescription>Your previous leave requests and their status</CardDescription>
-          </CardHeader>
-          <CardContent>
+      }
+    >
+      <Card className="border-2 border-border/60">
+        <CardHeader>
+          <CardTitle className="font-display">Leave History</CardTitle>
+          <CardDescription>Your submitted leave applications and approval state</CardDescription>
+        </CardHeader>
+        <CardContent>
+          {isError ? (
+            <ErrorState
+              asCard={false}
+              title="Failed to load leave records"
+              onRetry={() => refetch()}
+            />
+          ) : isLoading ? (
+            <CardListSkeleton count={3} />
+          ) : leaves.length === 0 ? (
+            <EmptyState
+              icon={CalendarDays}
+              title="No Leave Requests"
+              description="Submit your first leave application using the Apply Leave button above."
+            />
+          ) : (
             <div className="space-y-3">
               {leaves.map((leave) => (
                 <div
                   key={leave.id}
-                  className="flex items-center justify-between p-4 rounded-xl bg-muted/30 hover:bg-muted/50 transition-colors border-2 border-transparent hover:border-primary/20"
+                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-xl bg-muted/40 border border-border/50"
                 >
-                  <div className="flex items-center gap-4">
-                    <div className={cn(
-                      "p-3 rounded-xl",
-                      leave.status === 'approved' ? "bg-success/10" : 
-                      leave.status === 'rejected' ? "bg-destructive/10" : "bg-warning/10"
-                    )}>
-                      <CalendarDays className={cn(
-                        "w-5 h-5",
-                        leave.status === 'approved' ? "text-success" : 
-                        leave.status === 'rejected' ? "text-destructive" : "text-warning"
-                      )} />
-                    </div>
-                    <div>
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <p className="font-semibold text-foreground">{leave.type}</p>
-                      <p className="text-sm text-muted-foreground">
-                        {leave.fromDate} to {leave.toDate} ({leave.days} days)
-                      </p>
-                      <p className="text-sm text-muted-foreground mt-1">{leave.reason}</p>
+                      <StatusBadge status={leave.status} />
                     </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {getStatusIcon(leave.status)}
-                    <span className={cn(
-                      "font-medium text-sm capitalize",
-                      leave.status === 'approved' ? "text-success" : 
-                      leave.status === 'rejected' ? "text-destructive" : "text-warning"
-                    )}>
-                      {leave.status}
-                    </span>
+                    <p className="text-sm text-muted-foreground">
+                      {safeFormatDate(leave.fromDate, 'MMM d, yyyy')} to{' '}
+                      {safeFormatDate(leave.toDate, 'MMM d, yyyy')} ({leave.days}{' '}
+                      {leave.days === 1 ? 'day' : 'days'})
+                    </p>
+                    <p className="text-sm text-muted-foreground">{leave.reason}</p>
                   </div>
                 </div>
               ))}
             </div>
-          </CardContent>
-        </Card>
-      </div>
-    </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Dialog open={isApplyOpen} onOpenChange={setIsApplyOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="font-display">New Leave Application</DialogTitle>
+            <DialogDescription>
+              Duration is calculated automatically from your selected dates.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div className="space-y-1.5">
+              <Label>Leave Type *</Label>
+              <Select value={leaveType} onValueChange={setLeaveType}>
+                <SelectTrigger>
+                  <SelectValue placeholder="Select leave category..." />
+                </SelectTrigger>
+                <SelectContent>
+                  {LEAVE_TYPES.map((type) => (
+                    <SelectItem key={type} value={type}>
+                      {type}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="leave-from">From Date *</Label>
+                <Input
+                  id="leave-from"
+                  type="date"
+                  value={fromDate}
+                  onChange={(e) => setFromDate(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="leave-to">To Date *</Label>
+                <Input
+                  id="leave-to"
+                  type="date"
+                  value={toDate}
+                  min={fromDate || undefined}
+                  onChange={(e) => setToDate(e.target.value)}
+                  required
+                />
+              </div>
+            </div>
+            {computedDays > 0 && (
+              <p className="text-xs font-medium text-primary">
+                Calculated duration: {computedDays} {computedDays === 1 ? 'day' : 'days'}
+              </p>
+            )}
+            <div className="space-y-1.5">
+              <Label htmlFor="leave-reason">Reason *</Label>
+              <textarea
+                id="leave-reason"
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                placeholder="Briefly describe the reason for leave..."
+                className="w-full min-h-[96px] rounded-lg border-2 border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring resize-none"
+                required
+              />
+            </div>
+            <DialogFooter className="pt-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setIsApplyOpen(false)}
+                disabled={createLeave.isPending}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" disabled={createLeave.isPending} className="gap-1.5">
+                {createLeave.isPending ? (
+                  <Spinner size="sm" className="text-current" />
+                ) : (
+                  <Send className="w-4 h-4" />
+                )}
+                Submit Request
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </PageShell>
   );
 }

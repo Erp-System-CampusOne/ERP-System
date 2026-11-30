@@ -11,6 +11,8 @@ import { Toaster } from 'sonner';
 
 import { ErrorBoundary } from './components/shared/ErrorBoundary';
 import { AuthProvider } from './contexts/AuthContext';
+import { ThemeProvider } from './contexts/ThemeContext';
+import { TooltipProvider } from './components/ui/tooltip';
 import { router } from './app/router.generated';
 import { setApiConfig } from './api/apiCall';
 import './index.css';
@@ -31,14 +33,18 @@ const queryClient = new QueryClient({
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <QueryClientProvider client={queryClient}>
-      <AuthProvider>
-        <ErrorBoundary>
-          <RouterProvider router={router} />
-          <Toaster position="top-right" richColors />
-          <Analytics />
-        </ErrorBoundary>
-      </AuthProvider>
-    </QueryClientProvider>
+    <ThemeProvider>
+      <QueryClientProvider client={queryClient}>
+        <AuthProvider>
+          <TooltipProvider delayDuration={250}>
+            <ErrorBoundary>
+              <RouterProvider router={router} />
+              <Toaster position="top-right" richColors />
+              <Analytics />
+            </ErrorBoundary>
+          </TooltipProvider>
+        </AuthProvider>
+      </QueryClientProvider>
+    </ThemeProvider>
   </React.StrictMode>
 );

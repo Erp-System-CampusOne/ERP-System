@@ -1,207 +1,374 @@
-import React, { useState, useMemo } from 'react';
-import { motion, useReducedMotion } from 'motion/react';
-import { Search, BookOpen, Filter, Tag, MapPin, Layers, Plus, X } from 'lucide-react';
-
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
+import React, { useMemo, useState } from 'react';
+import { toast } from 'sonner';
+import { BookOpen, Plus, MapPin, Hash, CheckCircle2 } from 'lucide-react';
+import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { useCreateLibraryBook, useLibraryBooks } from '@/features/library/hooks';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Badge } from '@/components/ui/badge';
+import { Progress } from '@/components/ui/progress';
+import { SearchInput } from '@/components/ui/search-input';
+import { CardListSkeleton } from '@/components/ui/skeleton';
+import { Spinner } from '@/components/ui/spinner';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import { PageShell } from '@/components/shared/PageShell';
+import { StatusBadge } from '@/components/shared/StatusBadge';
+import { EmptyState } from '@/components/shared/EmptyState';
+import { ErrorState } from '@/components/shared/ErrorState';
+import { DataPagination } from '@/components/shared/DataPagination';
 import { useAuth } from '@/contexts/AuthContext';
-import { cn } from '@/lib/utils';
+import { hasAnyRole } from '@/lib/rbac';
+import { extractApiErrorMessage } from '@/lib/utils';
+import { useLibraryBooks, useCreateLibraryBook } from '@/features/library/hooks';
 
-const container = {
-  hidden: {},
-  show: { transition: { staggerChildren: 0.06 } },
-};
-
-const item = {
-  hidden: { opacity: 0, y: 12 },
-  show: { opacity: 1, y: 0, transition: { duration: 0.35, ease: [0.25, 0.46, 0.45, 0.94] as const } },
-};
+const PAGE_SIZE = 9;
 
 export default function LibraryCatalog() {
-  const reduceMotion = useReducedMotion();
-  const Wrapper = reduceMotion ? 'div' : motion.div;
-  const { data: books, isLoading } = useLibraryBooks();
-  const { role } = useAuth();
+  const { user, role: activeRole } = useAuth();
+  const canManage = hasAnyRole(user, ['librarian', 'admin'], activeRole);
+
+  const { data: books = [], isLoading, isError, refetch } = useLibraryBooks();
   const createBook = useCreateLibraryBook();
-  
+
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState('All');
-  const [showCreateForm, setShowCreateForm] = useState(false);
-  const [form, setForm] = useState({ isbn: '', title: '', author: '', category: '', totalCopies: '1', rackLocation: '' });
+  const [selectedCategory, setSelectedCategory] = useState('all');
+  const [availableOnly, setAvailableOnly] = useState(false);
+  const [page, setPage] = useState(1);
 
-  const categories = useMemo(() => [
-    'All',
-    ...Array.from(new Set((books || []).map(book => book.category).filter((category): category is string => !!category))).sort(),
-  ], [books]);
+  const [isAddOpen, setIsAddOpen] = useState(false);
+  const [isbn, setIsbn] = useState('');
+  const [title, setTitle] = useState('');
+  const [author, setAuthor] = useState('');
+  const [category, setCategory] = useState('');
+  const [totalCopies, setTotalCopies] = useState('5');
+  const [rackLocation, setRackLocation] = useState('');
 
-  const handleCreateBook = async (event: React.FormEvent) => {
-    event.preventDefault();
-    const totalCopies = Number(form.totalCopies);
-    if (!form.isbn.trim() || !form.title.trim() || !form.author.trim() || !Number.isInteger(totalCopies) || totalCopies < 1) return;
+  const categories = useMemo(() => {
+    const set = new Set<string>();
+    books.forEach((book) => {
+      if (book.category?.trim()) set.add(book.category.trim());
+    });
+    return Array.from(set).sort();
+  }, [books]);
+
+  const filteredBooks = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return books.filter((book) => {
+      const matchesSearch =
+        !q ||
+        book.title.toLowerCase().includes(q) ||
+        book.author.toLowerCase().includes(q) ||
+        book.isbn.toLowerCase().includes(q);
+      const matchesCategory =
+        selectedCategory === 'all' || book.category === selectedCategory;
+      const matchesAvailability = !availableOnly || book.availableCopies > 0;
+      return matchesSearch && matchesCategory && matchesAvailability;
+    });
+  }, [books, searchQuery, selectedCategory, availableOnly]);
+
+  const paginatedBooks = useMemo(() => {
+    const start = (page - 1) * PAGE_SIZE;
+    return filteredBooks.slice(start, start + PAGE_SIZE);
+  }, [filteredBooks, page]);
+
+  const resetAddForm = () => {
+    setIsbn('');
+    setTitle('');
+    setAuthor('');
+    setCategory('');
+    setTotalCopies('5');
+    setRackLocation('');
+  };
+
+  const handleAddBook = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const copies = Number.parseInt(totalCopies, 10);
+    if (!Number.isInteger(copies) || copies < 1) {
+      toast.error('Total copies must be a positive integer.');
+      return;
+    }
+
     try {
       await createBook.mutateAsync({
-        isbn: form.isbn.trim(), title: form.title.trim(), author: form.author.trim(),
-        category: form.category.trim() || undefined, totalCopies, rackLocation: form.rackLocation.trim() || undefined,
+        isbn: isbn.trim(),
+        title: title.trim(),
+        author: author.trim(),
+        category: category.trim() || undefined,
+        totalCopies: copies,
+        rackLocation: rackLocation.trim() || undefined,
       });
-      setForm({ isbn: '', title: '', author: '', category: '', totalCopies: '1', rackLocation: '' });
-      setShowCreateForm(false);
-    } catch {
-      // The mutation error is rendered below the form.
+      toast.success(`"${title.trim()}" added to library catalog.`);
+      resetAddForm();
+      setIsAddOpen(false);
+    } catch (err) {
+      toast.error(extractApiErrorMessage(err, 'Failed to add book to catalog.'));
     }
   };
 
-  const filteredBooks = useMemo(() => {
-    if (!books) return [];
-    return books.filter(book => {
-      const matchesSearch = 
-        book.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        book.author.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        book.isbn.toLowerCase().includes(searchQuery.toLowerCase());
-      const matchesCategory = selectedCategory === 'All' || book.category === selectedCategory;
-      return matchesSearch && matchesCategory;
-    });
-  }, [books, searchQuery, selectedCategory]);
-
   return (
-    <div className="min-h-screen bg-background">
-      <div className="border-b-2 border-border/60 bg-gradient-to-r from-primary/5 via-background to-background">
-        <div className="mx-auto max-w-7xl px-4 py-8 md:px-6">
-          <Wrapper initial="hidden" animate="show" className="space-y-6">
-            <Wrapper variants={item}>
-              <div className="flex items-start justify-between gap-4">
-                <div>
-                <h1 className="font-display text-3xl font-bold tracking-tight">Book Catalog</h1>
-                <p className="mt-1 text-muted-foreground">
-                  Browse and search the library collection
-                </p>
-                </div>
-                {(role === 'librarian' || role === 'admin') && (
-                  <Button onClick={() => setShowCreateForm(value => !value)}>
-                    {showCreateForm ? <X className="w-4 h-4 mr-2" /> : <Plus className="w-4 h-4 mr-2" />}
-                    {showCreateForm ? 'Close' : 'Add Book'}
-                  </Button>
-                )}
-              </div>
-            </Wrapper>
-
-            <Wrapper variants={item}>
-              <div className="flex flex-col md:flex-row gap-4">
-                <div className="relative flex-1">
-                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                  <Input
-                    placeholder="Search by title, author, or ISBN..."
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    className="pl-10 h-11"
-                  />
-                </div>
-                <Button 
-                  variant="outline" 
-                  className="h-11 gap-2"
-                  onClick={() => { setSearchQuery(''); setSelectedCategory('All'); }}
-                >
-                  <Filter className="w-4 h-4" />
-                  Clear Filters
-                </Button>
-              </div>
-            </Wrapper>
-
-            <Wrapper variants={item}>
-              {showCreateForm && (role === 'librarian' || role === 'admin') && (
-                <form onSubmit={handleCreateBook} className="grid gap-3 rounded-xl border-2 border-primary/20 bg-card p-4 md:grid-cols-2 lg:grid-cols-3">
-                  <Input required placeholder="ISBN" value={form.isbn} onChange={e => setForm({ ...form, isbn: e.target.value })} />
-                  <Input required placeholder="Title" value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} />
-                  <Input required placeholder="Author" value={form.author} onChange={e => setForm({ ...form, author: e.target.value })} />
-                  <Input placeholder="Category" value={form.category} onChange={e => setForm({ ...form, category: e.target.value })} />
-                  <Input required min="1" step="1" type="number" placeholder="Total copies" value={form.totalCopies} onChange={e => setForm({ ...form, totalCopies: e.target.value })} />
-                  <Input placeholder="Rack location" value={form.rackLocation} onChange={e => setForm({ ...form, rackLocation: e.target.value })} />
-                  <Button type="submit" disabled={createBook.isPending} className="md:col-span-2 lg:col-span-3">
-                    {createBook.isPending ? 'Saving...' : 'Save Book'}
-                  </Button>
-                  {createBook.isError && <p className="text-sm text-destructive md:col-span-2 lg:col-span-3">{(createBook.error as Error).message}</p>}
-                </form>
-              )}
-            </Wrapper>
-
-            <Wrapper variants={item}>
-              <div className="flex flex-wrap gap-2">
-                {categories.map((category) => (
-                  <Button
-                    key={category}
-                    variant={selectedCategory === category ? 'default' : 'outline'}
-                    size="sm"
-                    onClick={() => setSelectedCategory(category)}
-                    className="rounded-lg"
-                  >
-                    {category}
-                  </Button>
-                ))}
-              </div>
-            </Wrapper>
-          </Wrapper>
+    <PageShell
+      title="Book Catalog"
+      subtitle="Search titles, check shelf locations, and inspect copy availability"
+      icon={BookOpen}
+      actions={
+        canManage ? (
+          <Button onClick={() => setIsAddOpen(true)} className="gap-2">
+            <Plus className="w-4 h-4" /> Add Book
+          </Button>
+        ) : undefined
+      }
+    >
+      <div className="space-y-6">
+        <div className="flex flex-col sm:flex-row gap-3">
+          <SearchInput
+            containerClassName="flex-1"
+            placeholder="Search by title, author, or ISBN..."
+            value={searchQuery}
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              setPage(1);
+            }}
+            onClear={() => {
+              setSearchQuery('');
+              setPage(1);
+            }}
+          />
+          <Select
+            value={selectedCategory}
+            onValueChange={(val) => {
+              setSelectedCategory(val);
+              setPage(1);
+            }}
+          >
+            <SelectTrigger className="w-full sm:w-52">
+              <SelectValue placeholder="All Categories" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All Categories</SelectItem>
+              {categories.map((cat) => (
+                <SelectItem key={cat} value={cat}>
+                  {cat}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Button
+            type="button"
+            variant={availableOnly ? 'default' : 'outline'}
+            className="gap-2 shrink-0"
+            onClick={() => {
+              setAvailableOnly((prev) => !prev);
+              setPage(1);
+            }}
+          >
+            <CheckCircle2 className="w-4 h-4" />
+            Available Only
+          </Button>
         </div>
-      </div>
 
-      <div className="mx-auto max-w-7xl px-4 py-8 md:px-6">
         {isLoading ? (
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-            {[...Array(8)].map((_, i) => (
-              <div key={i} className="animate-pulse">
-                <Card className="h-64 bg-muted/30" />
-              </div>
-            ))}
-          </div>
+          <CardListSkeleton count={5} />
+        ) : isError ? (
+          <ErrorState
+            title="Failed to load book catalog"
+            onRetry={() => refetch()}
+          />
+        ) : filteredBooks.length === 0 ? (
+          <EmptyState
+            asCard
+            icon={BookOpen}
+            title="No books match your filters"
+            description="Try adjusting your search keywords, category, or availability toggle."
+            action={
+              canManage
+                ? {
+                    label: 'Add Book',
+                    onClick: () => setIsAddOpen(true),
+                    icon: Plus,
+                  }
+                : undefined
+            }
+          />
         ) : (
-          <Wrapper variants={container} initial="hidden" animate="show" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-            {filteredBooks.map((book) => (
-              <Wrapper key={book.id} variants={item}>
-                <Card className="h-full border-2 border-border/60 bg-card hover:border-primary/30 hover:shadow-md transition-all duration-200">
-                  <CardHeader className="pb-3">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex-1 min-w-0">
-                        <CardTitle className="text-base font-display line-clamp-2">{book.title}</CardTitle>
-                        <CardDescription className="mt-1">{book.author}</CardDescription>
+          <>
+            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+              {paginatedBooks.map((book) => {
+                const total = book.totalCopies ?? book.availableCopies;
+                const availPct =
+                  total > 0 ? Math.round((book.availableCopies / total) * 100) : 0;
+                return (
+                  <Card
+                    key={book.id}
+                    className="border-2 border-border/60 hover:border-primary/40 transition-colors"
+                  >
+                    <CardContent className="p-5 space-y-4">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <h3 className="font-display font-semibold text-base text-foreground line-clamp-2">
+                            {book.title}
+                          </h3>
+                          <p className="text-sm text-muted-foreground mt-0.5 truncate">
+                            {book.author}
+                          </p>
+                        </div>
+                        {book.category && (
+                          <Badge variant="secondary" className="shrink-0">
+                            {book.category}
+                          </Badge>
+                        )}
                       </div>
-                      <div className="p-2 rounded-lg bg-primary/10 shrink-0">
-                        <BookOpen className="w-4 h-4 text-primary" />
-                      </div>
-                    </div>
-                  </CardHeader>
-                  <CardContent className="pt-0 space-y-3">
-                    <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                      <Tag className="w-3.5 h-3.5" />
-                      <span className="truncate">{book.category}</span>
-                    </div>
-                    <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                      <MapPin className="w-3.5 h-3.5" />
-                      <span className="font-mono text-xs">{book.rackLocation}</span>
-                    </div>
-                    <div className="flex items-center gap-2 text-sm">
-                      <Layers className="w-3.5 h-3.5 text-muted-foreground" />
-                      <span className={cn(
-                        "font-medium",
-                        book.availableCopies > 0 ? "text-success" : "text-destructive"
-                      )}>
-                        {book.availableCopies} / {book.totalCopies} available
-                      </span>
-                    </div>
-                  </CardContent>
-                </Card>
-              </Wrapper>
-            ))}
-          </Wrapper>
-        )}
 
-        {!isLoading && filteredBooks.length === 0 && (
-          <div className="text-center py-16">
-            <BookOpen className="w-16 h-16 mx-auto mb-4 text-muted-foreground/50" />
-            <h3 className="font-display text-xl font-semibold">No books found</h3>
-            <p className="text-muted-foreground mt-1">Try adjusting your search or filters</p>
-          </div>
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                        <span className="inline-flex items-center gap-1 font-mono">
+                          <Hash className="w-3.5 h-3.5" /> {book.isbn}
+                        </span>
+                        {book.rackLocation && (
+                          <span className="inline-flex items-center gap-1">
+                            <MapPin className="w-3.5 h-3.5" /> {book.rackLocation}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="space-y-2 pt-2 border-t border-border/50">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="text-muted-foreground font-medium">
+                            Copy Availability
+                          </span>
+                          <StatusBadge
+                            variant={book.availableCopies > 0 ? 'success' : 'destructive'}
+                            label={`${book.availableCopies} / ${total} available`}
+                          />
+                        </div>
+                        <Progress
+                          value={availPct}
+                          size="sm"
+                          variant={
+                            book.availableCopies === 0
+                              ? 'destructive'
+                              : availPct < 30
+                                ? 'warning'
+                                : 'success'
+                          }
+                        />
+                      </div>
+                    </CardContent>
+                  </Card>
+                );
+              })}
+            </div>
+            <DataPagination
+              page={page}
+              pageSize={PAGE_SIZE}
+              totalItems={filteredBooks.length}
+              onPageChange={setPage}
+              itemLabel="books"
+            />
+          </>
         )}
       </div>
-    </div>
+
+      <Dialog open={isAddOpen} onOpenChange={setIsAddOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="font-display">Add Book to Catalog</DialogTitle>
+            <DialogDescription>
+              Register a new book title and its available shelf copies.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleAddBook} className="space-y-4">
+            <div className="grid sm:grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <Label htmlFor="book-isbn">ISBN *</Label>
+                <Input
+                  id="book-isbn"
+                  required
+                  placeholder="978-0132350884"
+                  value={isbn}
+                  onChange={(e) => setIsbn(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="book-category">Category</Label>
+                <Input
+                  id="book-category"
+                  placeholder="Computer Science"
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value)}
+                />
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="book-title">Title *</Label>
+              <Input
+                id="book-title"
+                required
+                placeholder="Clean Code"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="book-author">Author *</Label>
+              <Input
+                id="book-author"
+                required
+                placeholder="Robert C. Martin"
+                value={author}
+                onChange={(e) => setAuthor(e.target.value)}
+              />
+            </div>
+            <div className="grid sm:grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <Label htmlFor="book-copies">Total Copies *</Label>
+                <Input
+                  id="book-copies"
+                  type="number"
+                  min={1}
+                  required
+                  value={totalCopies}
+                  onChange={(e) => setTotalCopies(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="book-rack">Rack Location</Label>
+                <Input
+                  id="book-rack"
+                  placeholder="Rack B-12"
+                  value={rackLocation}
+                  onChange={(e) => setRackLocation(e.target.value)}
+                />
+              </div>
+            </div>
+            <DialogFooter className="pt-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setIsAddOpen(false)}
+                disabled={createBook.isPending}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" disabled={createBook.isPending}>
+                {createBook.isPending ? <Spinner size="sm" className="text-current" /> : 'Add Book'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </PageShell>
   );
 }

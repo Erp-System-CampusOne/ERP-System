@@ -31,12 +31,11 @@ export default tseslint.config(
   },
   {
     files: [
-      'src/app/providers.tsx',
       'src/app/router.generated.tsx',
       'src/components/shared/AppLayout.tsx',
-      'src/components/ui/button.tsx',
-      'src/components/ui/dialog.tsx',
+      'src/components/ui/**/*.tsx',
       'src/contexts/AuthContext.tsx',
+      'src/contexts/ThemeContext.tsx',
     ],
     rules: {
       'react-refresh/only-export-components': 'off',

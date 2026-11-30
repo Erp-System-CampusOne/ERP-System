@@ -7,31 +7,26 @@ import {
   updateFeeTransactionStatus,
 } from '@/api/apiCall';
 import type { FeeStructureInput, UpdateFeeTransactionStatusInput } from '@/api/apiInterface';
+import { queryKeys } from '@/lib/queryKeys';
 
 export function useFeeStructures() {
   return useQuery({
-    queryKey: ['finance', 'fee-structures'],
-    queryFn: async () => {
-      return await getFeeStructures();
-    },
+    queryKey: queryKeys.finance.structures(),
+    queryFn: () => getFeeStructures(),
   });
 }
 
 export function useFeeTransactions() {
   return useQuery({
-    queryKey: ['finance', 'transactions'],
-    queryFn: async () => {
-      return await getFeeTransactions({});
-    },
+    queryKey: queryKeys.finance.transactions(),
+    queryFn: () => getFeeTransactions({}),
   });
 }
 
 export function useFeeDefaulters() {
   return useQuery({
-    queryKey: ['finance', 'defaulters'],
-    queryFn: async () => {
-      return await getFeeDefaulters({});
-    },
+    queryKey: queryKeys.finance.defaulters(),
+    queryFn: () => getFeeDefaulters({}),
   });
 }
 
@@ -39,7 +34,11 @@ export function useCreateFeeStructure() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (input: FeeStructureInput) => createFeeStructure(input),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['finance', 'fee-structures'] }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.finance.all });
+      queryClient.invalidateQueries({ queryKey: queryKeys.student.all });
+      queryClient.invalidateQueries({ queryKey: queryKeys.analytics.all });
+    },
   });
 }
 
@@ -48,8 +47,10 @@ export function useUpdateFeeTransactionStatus() {
   return useMutation({
     mutationFn: (input: UpdateFeeTransactionStatusInput) => updateFeeTransactionStatus(input),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['finance', 'transactions'] });
-      queryClient.invalidateQueries({ queryKey: ['finance', 'defaulters'] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.finance.all });
+      queryClient.invalidateQueries({ queryKey: queryKeys.student.all });
+      queryClient.invalidateQueries({ queryKey: queryKeys.admin.metrics() });
+      queryClient.invalidateQueries({ queryKey: queryKeys.analytics.all });
     },
   });
 }

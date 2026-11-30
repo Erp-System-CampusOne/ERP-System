@@ -515,7 +515,15 @@ export interface GetStudentsInput {
   search?: string;
 }
 
-export type CreateStudentOutput = Student;
+export interface ProvisionedCredentials {
+  id?: string;
+  campusId?: string;
+  password?: string;
+}
+
+export type CreateStudentOutput = Student & {
+  credentials?: ProvisionedCredentials;
+};
 
 export interface CreateStudentInput extends StudentInput {}
 
@@ -576,7 +584,9 @@ export interface GetFacultyListInput {
   designation?: string;
 }
 
-export type CreateFacultyOutput = Faculty;
+export type CreateFacultyOutput = Faculty & {
+  credentials?: ProvisionedCredentials;
+};
 
 export interface CreateFacultyInput extends FacultyInput {}
 
@@ -1137,4 +1147,135 @@ export interface RejectRecoveryRequestInput {
 export interface RejectRecoveryRequestOutput {
   success: boolean;
   message: string;
+}
+
+export interface LeaveRecord {
+  id: string;
+  facultyId?: string;
+  type: string;
+  fromDate: string;
+  toDate: string;
+  days?: number;
+  reason: string;
+  status: 'approved' | 'rejected' | 'pending' | string;
+  createdAt?: string;
+}
+
+export interface LeaveRequestInput {
+  type: string;
+  fromDate: string;
+  toDate: string;
+  days?: number;
+  reason: string;
+}
+
+export interface AdminRoleSummary {
+  id: string;
+  name: string;
+  description?: string;
+  status?: 'active' | 'inactive' | string;
+  users?: number;
+  permissions?: string[];
+  color?: string;
+}
+
+export interface ExamStatsSummary {
+  totalStudents?: number;
+  passed?: number;
+  passPercentage?: number;
+  averageScore?: number;
+  message?: string;
+}
+
+export interface ExaminerOption {
+  id: string;
+  campusId?: string;
+  name: string;
+  email: string;
+  phone?: string;
+  examinerAssignments?: Array<{
+    id?: string;
+    examinationId?: string;
+    courseId?: string;
+    status?: string;
+    examination?: { id: string; title: string };
+    course?: { id: string; name: string; code: string };
+  }>;
+}
+
+export interface DocumentQueueItem {
+  id: string;
+  studentId: string;
+  documentName: string;
+  purpose?: string | null;
+  documentUrl?: string | null;
+  rejectionReason?: string | null;
+  status: string;
+  requestedAt: string;
+  updatedAt?: string;
+  student?: {
+    id: string;
+    rollNumber?: string;
+    semester?: number;
+    section?: string;
+    user?: { id: string; name: string; email?: string; phone?: string };
+    department?: { id: string; name: string; code?: string };
+  };
+  reviewer?: { id: string; name: string; role: string } | null;
+}
+
+export interface HodAssignmentRecord {
+  id: string;
+  userId?: string;
+  appointedAt: string;
+  relievedAt?: string | null;
+  isActive: boolean;
+  user?: {
+    id?: string;
+    campusId?: string;
+    name: string;
+    email?: string;
+    phone?: string;
+  };
+}
+
+export interface HodDepartmentSummary {
+  id: string;
+  departmentId: string;
+  code: string;
+  departmentCode: string;
+  name: string;
+  departmentName: string;
+  facultyCount: number;
+  studentCount: number;
+  courseCount: number;
+  isAppointed: boolean;
+}
+
+export interface ActiveInstitutionHodData {
+  assignmentId: string;
+  userId: string;
+  campusId?: string;
+  name: string;
+  email?: string;
+  phone?: string;
+  avatarUrl?: string;
+  employeeCode?: string;
+  designation?: string;
+  qualification?: string;
+  homeDepartment?: string;
+  appointedAt?: string;
+  institution?: { id: string; name: string; code?: string };
+  status?: string;
+}
+
+export interface InstitutionHodResponse {
+  success: boolean;
+  activeHod: ActiveInstitutionHodData | null;
+  history: HodAssignmentRecord[];
+  departments: HodDepartmentSummary[];
+  totalDepartments: number;
+  totalFacultyCount: number;
+  totalStudentCount: number;
+  totalCourseCount: number;
 }

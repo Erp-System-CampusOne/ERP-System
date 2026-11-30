@@ -1,8 +1,7 @@
 import { Request, Response } from 'express';
 import prisma from '../config/db';
-import bcrypt from 'bcryptjs';
 import { Role } from '@prisma/client';
-import { generateUniqueCampusId } from '../utils/campusIdGenerator';
+import { ProvisioningError, provisionUserAccount } from '../services/provisioningService';
 
 export const getAdmissions = async (req: Request, res: Response) => {
   try {
@@ -134,7 +133,23 @@ export const createAdminUser = async (req: Request, res: Response) => {
     const isCallerAdmin = callerRole === 'admin' || callerRoles.includes('admin');
     const isCallerHod = (callerRole === 'hod' || callerRoles.includes('hod')) && !isCallerAdmin;
 
-    const { name, email, phone, role, departmentId, department, rollNumber, semester, batch, designation, specialization } = req.body;
+    const {
+      name,
+      email,
+      phone,
+      role,
+      departmentId,
+      department,
+      rollNumber,
+      semester,
+      batch,
+      designation,
+      qualification,
+      employeeCode,
+      degree,
+      feeQuota,
+      section,
+    } = req.body;
     
     // Validate role
     const allValidRoles: Role[] = ['admin', 'finance_officer', 'librarian', 'analytics', 'management', 'hod', 'faculty', 'student', 'examiner'];
@@ -170,124 +185,35 @@ export const createAdminUser = async (req: Request, res: Response) => {
       }
     }
 
-    const plainPassword = `${role.split('_')[0]}123`;
-    const defaultPassword = await bcrypt.hash(plainPassword, 10);
-    const campusId = await generateUniqueCampusId(prisma);
-
-    const created = await prisma.$transaction(async (tx) => {
-      const u = await tx.user.create({
-        data: {
-          campusId,
-          name,
-          email,
-          phone,
-          password: defaultPassword,
-          role: role as Role,
-        }
-      });
-
-      await tx.userCredential.create({
-        data: {
-          userId: u.id,
-          credentialType: 'password',
-          passwordHash: defaultPassword,
-          algorithm: 'bcrypt',
-          requiresChange: false,
-          failedLoginAttempts: 0,
-          lockedUntil: null
-        }
-      });
-
-      const canonicalRole = await tx.appRole.findUnique({ where: { code: role } });
-      if (canonicalRole) {
-        await tx.userRoleAssignment.create({
-          data: {
-            userId: u.id,
-            roleId: canonicalRole.id,
-            isActive: true,
-            validFrom: new Date()
-          }
-        });
-      }
-
-      // If HOD, create institution_hod_assignments record (Single Institution HOD)
-      if (role === 'hod') {
-        const inst = await tx.institution.findFirst();
-        if (inst) {
-          await tx.institutionHodAssignment.create({
-            data: {
-              institutionId: inst.id,
-              userId: u.id,
-              isActive: true,
-              appointedAt: new Date()
-            }
-          });
-        }
-        const homeDept = departmentId 
-          ? await tx.department.findUnique({ where: { id: departmentId } })
-          : (department ? await tx.department.findFirst({ where: { name: department } }) : await tx.department.findFirst());
-        if (homeDept) {
-          const empCode = req.body.employeeCode || `HOD-INST-${Math.floor(100 + Math.random() * 900)}`;
-          await tx.faculty.create({
-            data: {
-              userId: u.id,
-              departmentId: homeDept.id,
-              employeeCode: empCode,
-              designation: designation || 'Institution Head of Department',
-              qualification: req.body.qualification || 'Ph.D.'
-            }
-          });
-        }
-        // Ensure no individual department is exclusively tied to this HOD
-        await tx.department.updateMany({
-          data: { headOfDepartmentId: null }
-        });
-      }
-
-      // If Faculty, create Faculty profile
-      if (role === 'faculty') {
-        const dept = departmentId 
-          ? await tx.department.findUnique({ where: { id: departmentId } })
-          : (department ? await tx.department.findFirst({ where: { name: department } }) : await tx.department.findFirst());
-        if (dept) {
-          const empCode = req.body.employeeCode || `FAC${Date.now().toString().slice(-6)}`;
-          await tx.faculty.create({
-            data: {
-              userId: u.id,
-              departmentId: dept.id,
-              employeeCode: empCode,
-              designation: designation || 'Assistant Professor',
-              qualification: req.body.qualification || 'M.Tech / Ph.D.'
-            }
-          });
-        }
-      }
-
-      // If Student, create Student profile
-      if (role === 'student') {
-        const dept = departmentId 
-          ? await tx.department.findUnique({ where: { id: departmentId } })
-          : (department ? await tx.department.findFirst({ where: { name: department } }) : await tx.department.findFirst());
-        if (dept) {
-          await tx.student.create({
-            data: {
-              userId: u.id,
-              departmentId: dept.id,
-              rollNumber: rollNumber || `CS${Date.now().toString().slice(-6)}`,
-              semester: semester ? Number(semester) : 1,
-              batch: batch || `${new Date().getFullYear()}-${new Date().getFullYear() + 4}`
-            }
-          });
-        }
-      }
-
-      return u;
+    const result = await provisionUserAccount({
+      name,
+      email,
+      phone,
+      role: role as Role,
+      departmentId,
+      department,
+      fallbackUserId: callerId,
+      rollNumber,
+      semester,
+      batch,
+      designation,
+      qualification,
+      employeeCode,
+      degree,
+      feeQuota,
+      section,
     });
 
-    const { password: _passwordHash, ...safeUser } = created;
-    res.status(201).json({ success: true, user: safeUser, credentials: { id: campusId, campusId, password: plainPassword } });
-  } catch (error) {
+    const { password: _passwordHash, ...safeUser } = result.user;
+    res.status(201).json({ success: true, user: safeUser, credentials: result.credentials });
+  } catch (error: any) {
     console.error('[AdminController] createAdminUser error', error);
+    if (error instanceof ProvisioningError) {
+      return res.status(error.statusCode).json({ success: false, message: error.message });
+    }
+    if (error.code === 'P2002') {
+      return res.status(400).json({ success: false, message: 'A user with this email, phone, roll number, or employee code already exists.' });
+    }
     res.status(500).json({ success: false, message: 'Server error' });
   }
 };

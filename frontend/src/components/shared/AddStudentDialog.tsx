@@ -1,10 +1,28 @@
 import React, { useState } from 'react';
+import { toast } from 'sonner';
+import { UserPlus } from 'lucide-react';
 import { useStudentMutations, useDepartments } from '@/features/admin/hooks';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { UserPlus, Copy, CheckCircle2, Loader2 } from 'lucide-react';
+import { Spinner } from '@/components/ui/spinner';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import { CredentialsResultCard } from '@/components/shared/CredentialsResultCard';
+import { extractApiErrorMessage } from '@/lib/utils';
 
 interface AddStudentDialogProps {
   defaultDepartment?: string;
@@ -41,18 +59,16 @@ export function AddStudentDialog({
 
   const [createdCredentials, setCreatedCredentials] = useState<{
     name: string;
-    campusId?: string;
+    campusId: string;
     rollNumber: string;
     email: string;
     password: string;
   } | null>(null);
-  const [copied, setCopied] = useState(false);
 
   const handleOpenChange = (open: boolean) => {
     setIsOpen(open);
     if (!open) {
       setCreatedCredentials(null);
-      setCopied(false);
       setForm({
         name: '',
         email: '',
@@ -70,33 +86,26 @@ export function AddStudentDialog({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const targetDept = form.department || defaultDepartmentId || defaultDepartment || departments?.[0]?.id || '';
-      const payload = {
+      const targetDept =
+        form.department || defaultDepartmentId || defaultDepartment || departments?.[0]?.id || '';
+      if (!targetDept) {
+        toast.error('Please select a department before enrolling a student');
+        return;
+      }
+      const result = await studentMutations.create.mutateAsync({
         ...form,
         department: targetDept,
-      };
-
-      const result = await studentMutations.create.mutateAsync(payload);
+      });
       setCreatedCredentials({
         name: result.name ?? form.name,
-        campusId: (result as any).campusId,
+        campusId: result.credentials?.campusId || result.campusId || 'Assigned',
         rollNumber: result.rollNumber,
         email: result.email ?? form.email,
-        password: 'student123',
+        password: result.credentials?.password || 'Provided at onboarding',
       });
-    } catch (err) {
-      console.error('Failed to create student:', err);
-      alert('Failed to create student. Please verify the input values.');
-    }
-  };
-
-  const handleCopy = () => {
-    if (createdCredentials) {
-      const loginId = createdCredentials.campusId || '';
-      const text = `Student: ${createdCredentials.name}\nCampus ID (Login ID): ${loginId}\nRoll Number: ${createdCredentials.rollNumber}\nContact Email: ${createdCredentials.email}\nTemporary Password: ${createdCredentials.password}`;
-      navigator.clipboard.writeText(text);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      toast.success('Student enrolled successfully');
+    } catch (err: unknown) {
+      toast.error(extractApiErrorMessage(err, 'Failed to create student. Please verify the input values.'));
     }
   };
 
@@ -117,36 +126,26 @@ export function AddStudentDialog({
         </DialogHeader>
 
         {createdCredentials ? (
-          <div className="space-y-4 py-3">
-            <div className="p-4 rounded-xl border border-success/30 bg-success/10 space-y-2">
-              <div className="flex items-center gap-2 text-success font-semibold">
-                <CheckCircle2 className="w-5 h-5" />
-                <span>Student Enrolled Successfully</span>
-              </div>
-              <div className="text-sm space-y-1 font-mono pt-2 text-foreground">
-                <p><span className="text-muted-foreground font-sans">Name:</span> {createdCredentials.name}</p>
-                <p><span className="text-muted-foreground font-sans">Campus ID (Login ID):</span> <strong className="text-primary">{createdCredentials.campusId || ''}</strong></p>
-                <p><span className="text-muted-foreground font-sans">Roll Number:</span> {createdCredentials.rollNumber}</p>
-                <p><span className="text-muted-foreground font-sans">Contact Email:</span> {createdCredentials.email}</p>
-                <p><span className="text-muted-foreground font-sans">Default Password:</span> {createdCredentials.password}</p>
-              </div>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2">
-              <Button onClick={handleCopy} variant="outline" className="gap-2">
-                <Copy className="w-4 h-4" />
-                {copied ? 'Copied to Clipboard!' : 'Copy Credentials'}
-              </Button>
-              <Button onClick={() => handleOpenChange(false)}>
-                Done
-              </Button>
-            </div>
-          </div>
+          <CredentialsResultCard
+            title="Student Enrolled Successfully"
+            subtitle="Provide this one-time temporary password securely to the student."
+            fields={[
+              { label: 'Name', value: createdCredentials.name },
+              { label: 'Campus ID (Login ID)', value: createdCredentials.campusId, highlight: true },
+              { label: 'Roll Number', value: createdCredentials.rollNumber },
+              { label: 'Contact Email', value: createdCredentials.email },
+              { label: 'Temporary Password', value: createdCredentials.password, highlight: true },
+            ]}
+            copyText={`Student: ${createdCredentials.name}\nCampus ID (Login ID): ${createdCredentials.campusId}\nRoll Number: ${createdCredentials.rollNumber}\nContact Email: ${createdCredentials.email}\nTemporary Password: ${createdCredentials.password}`}
+            onDone={() => handleOpenChange(false)}
+          />
         ) : (
           <form onSubmit={handleSubmit} className="space-y-4 pt-2">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div className="space-y-1">
-                <Label htmlFor="stu-name">Full Name <span className="text-destructive">*</span></Label>
+                <Label htmlFor="stu-name">
+                  Full Name <span className="text-destructive">*</span>
+                </Label>
                 <Input
                   id="stu-name"
                   required
@@ -157,7 +156,9 @@ export function AddStudentDialog({
               </div>
 
               <div className="space-y-1">
-                <Label htmlFor="stu-email">Institutional Email <span className="text-destructive">*</span></Label>
+                <Label htmlFor="stu-email">
+                  Institutional Email <span className="text-destructive">*</span>
+                </Label>
                 <Input
                   id="stu-email"
                   type="email"
@@ -172,14 +173,16 @@ export function AddStudentDialog({
                 <Label htmlFor="stu-phone">Phone Number</Label>
                 <Input
                   id="stu-phone"
-                  placeholder="+1 (555) 000-0000"
+                  placeholder="+91 98765 00000"
                   value={form.phone}
                   onChange={(e) => setForm({ ...form, phone: e.target.value })}
                 />
               </div>
 
               <div className="space-y-1">
-                <Label htmlFor="stu-dept">Department <span className="text-destructive">*</span></Label>
+                <Label htmlFor="stu-dept">
+                  Department <span className="text-destructive">*</span>
+                </Label>
                 {defaultDepartment ? (
                   <Input
                     id="stu-dept"
@@ -188,25 +191,28 @@ export function AddStudentDialog({
                     className="bg-muted cursor-not-allowed"
                   />
                 ) : (
-                  <select
-                    id="stu-dept"
-                    required
-                    className="flex h-10 w-full items-center justify-between rounded-md border border-input bg-background px-3 py-2 text-sm"
-                    value={form.department}
-                    onChange={(e) => setForm({ ...form, department: e.target.value })}
+                  <Select
+                    value={form.department || undefined}
+                    onValueChange={(val) => setForm({ ...form, department: val })}
                   >
-                    <option value="">Select Department</option>
-                    {departments?.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.name}
-                      </option>
-                    ))}
-                  </select>
+                    <SelectTrigger id="stu-dept">
+                      <SelectValue placeholder="Select Department" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {departments?.map((d) => (
+                        <SelectItem key={d.id} value={d.id}>
+                          {d.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 )}
               </div>
 
               <div className="space-y-1">
-                <Label htmlFor="stu-degree">Degree Program <span className="text-destructive">*</span></Label>
+                <Label htmlFor="stu-degree">
+                  Degree Program <span className="text-destructive">*</span>
+                </Label>
                 <Input
                   id="stu-degree"
                   required
@@ -217,7 +223,9 @@ export function AddStudentDialog({
               </div>
 
               <div className="space-y-1">
-                <Label htmlFor="stu-semester">Semester <span className="text-destructive">*</span></Label>
+                <Label htmlFor="stu-semester">
+                  Semester <span className="text-destructive">*</span>
+                </Label>
                 <Input
                   id="stu-semester"
                   required
@@ -225,12 +233,14 @@ export function AddStudentDialog({
                   min="1"
                   max="10"
                   value={form.semester}
-                  onChange={(e) => setForm({ ...form, semester: parseInt(e.target.value) || 1 })}
+                  onChange={(e) => setForm({ ...form, semester: parseInt(e.target.value, 10) || 1 })}
                 />
               </div>
 
               <div className="space-y-1">
-                <Label htmlFor="stu-batch">Academic Batch <span className="text-destructive">*</span></Label>
+                <Label htmlFor="stu-batch">
+                  Academic Batch <span className="text-destructive">*</span>
+                </Label>
                 <Input
                   id="stu-batch"
                   required
@@ -241,30 +251,36 @@ export function AddStudentDialog({
               </div>
 
               <div className="space-y-1">
-                <Label htmlFor="stu-quota">Admission Quota <span className="text-destructive">*</span></Label>
-                <select
-                  id="stu-quota"
-                  required
-                  className="flex h-10 w-full items-center justify-between rounded-md border border-input bg-background px-3 py-2 text-sm"
+                <Label htmlFor="stu-quota">
+                  Admission Quota <span className="text-destructive">*</span>
+                </Label>
+                <Select
                   value={form.feeQuota}
-                  onChange={(e) => setForm({ ...form, feeQuota: e.target.value as 'general' | 'merit' | 'management' | 'nri' })}
+                  onValueChange={(val) =>
+                    setForm({ ...form, feeQuota: val as 'general' | 'merit' | 'management' | 'nri' })
+                  }
                 >
-                  <option value="general">General</option>
-                  <option value="merit">Merit</option>
-                  <option value="management">Management</option>
-                  <option value="nri">NRI</option>
-                </select>
+                  <SelectTrigger id="stu-quota">
+                    <SelectValue placeholder="Select Quota" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="general">General</SelectItem>
+                    <SelectItem value="merit">Merit</SelectItem>
+                    <SelectItem value="management">Management</SelectItem>
+                    <SelectItem value="nri">NRI</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
             </div>
 
-            <div className="flex justify-end gap-2 pt-4 border-t">
+            <div className="flex justify-end gap-2 pt-4 border-t border-border">
               <Button type="button" variant="outline" onClick={() => handleOpenChange(false)}>
                 Cancel
               </Button>
-              <Button type="submit" disabled={studentMutations.create.isPending} className="bg-primary">
+              <Button type="submit" disabled={studentMutations.create.isPending}>
                 {studentMutations.create.isPending ? (
                   <>
-                    <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                    <Spinner size="sm" className="text-current" />
                     Enrolling...
                   </>
                 ) : (

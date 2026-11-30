@@ -1,137 +1,204 @@
-import React from 'react';
-import { motion, useReducedMotion } from 'motion/react';
-import { Calendar, Clock, BookOpen, MapPin, ChevronLeft, ChevronRight } from 'lucide-react';
-
+import React, { useMemo } from 'react';
+import { format } from 'date-fns';
+import { toast } from 'sonner';
+import { Calendar, Clock, BookOpen, MapPin, Download } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Skeleton } from '@/components/ui/skeleton';
+import { PageShell } from '@/components/shared/PageShell';
+import { StatCard } from '@/components/shared/StatCard';
+import { EmptyState } from '@/components/shared/EmptyState';
+import { ErrorState } from '@/components/shared/ErrorState';
+import { useFacultyTimetable } from '@/features/faculty/hooks';
+import {
+  TIMETABLE_DAYS,
+  TIMETABLE_TIME_SLOT_LABELS,
+  isTimetableDay,
+  triggerTextDownload,
+} from '@/lib/timetableUtils';
 import { cn } from '@/lib/utils';
-
-const container = {
-  hidden: {},
-  show: { transition: { staggerChildren: 0.05 } },
-};
-
-const item = {
-  hidden: { opacity: 0, y: 10 },
-  show: { opacity: 1, y: 0, transition: { duration: 0.3, ease: [0.25, 0.46, 0.45, 0.94] as const } },
-};
-
-const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const TIMETABLE_DATA = {
-  Mon: [
-    { time: '09:00 - 10:00', course: 'Database Management Systems', code: 'CS301', section: 'A', room: 'CR-101' },
-    { time: '11:00 - 12:00', course: 'Database Management Systems', code: 'CS301', section: 'B', room: 'CR-102' },
-  ],
-  Tue: [
-    { time: '14:00 - 16:00', course: 'Web Development Lab', code: 'CS305', section: 'A', room: 'Lab-201' },
-  ],
-  Wed: [
-    { time: '09:00 - 10:00', course: 'Database Management Systems', code: 'CS301', section: 'A', room: 'CR-101' },
-    { time: '11:00 - 12:00', course: 'Database Management Systems', code: 'CS301', section: 'B', room: 'CR-102' },
-  ],
-  Thu: [
-    { time: '14:00 - 16:00', course: 'Web Development Lab', code: 'CS305', section: 'A', room: 'Lab-201' },
-  ],
-  Fri: [
-    { time: '09:00 - 10:00', course: 'Database Management Systems', code: 'CS301', section: 'A', room: 'CR-101' },
-    { time: '10:00 - 11:00', course: 'Advanced Database', code: 'CS501', section: 'A', room: 'CR-201' },
-  ],
-  Sat: [],
-};
+import type { TimetableEntry } from '@/api/apiInterface';
 
 export default function FacultyTimetable() {
-  const reduceMotion = useReducedMotion();
-  const Wrapper = reduceMotion ? 'div' : motion.div;
+  const { data: timetable, isLoading, isError, refetch } = useFacultyTimetable();
 
-  const getClassesForDay = (day: string) => TIMETABLE_DATA[day as keyof typeof TIMETABLE_DATA] || [];
+  const todayName = format(new Date(), 'EEEE');
+  const currentDay = isTimetableDay(todayName) ? todayName : null;
+
+  const entries: TimetableEntry[] = useMemo(
+    () => (Array.isArray(timetable?.entries) ? timetable.entries : []),
+    [timetable]
+  );
+
+  const byDay = useMemo(() => {
+    const grouped: Record<string, TimetableEntry[]> = {};
+    TIMETABLE_DAYS.forEach((d) => {
+      grouped[d] = entries
+        .filter((e) => e.dayOfWeek === d)
+        .sort((a, b) => Number(a.period) - Number(b.period));
+    });
+    return grouped;
+  }, [entries]);
+
+  const metrics = useMemo(() => {
+    const teachingDays = TIMETABLE_DAYS.filter((d) => (byDay[d]?.length || 0) > 0).length;
+    const distinctCourses = new Set(entries.map((e) => e.subjectCode)).size;
+    return {
+      totalClasses: entries.length,
+      teachingDays,
+      distinctCourses,
+    };
+  }, [entries, byDay]);
+
+  const handleExportSchedule = () => {
+    if (entries.length === 0) {
+      toast.info('No scheduled classes available to export.');
+      return;
+    }
+    const headers = ['Day', 'Period', 'Time Slot', 'Course Code', 'Course Name', 'Section', 'Room'];
+    const rows = entries.map((e) =>
+      [
+        e.dayOfWeek,
+        e.period,
+        e.timeSlot || TIMETABLE_TIME_SLOT_LABELS[e.period] || '',
+        e.subjectCode,
+        `"${(e.subjectName || e.subjectCode).replace(/"/g, '""')}"`,
+        e.section || '',
+        e.roomNumber || 'TBA',
+      ].join(',')
+    );
+    triggerTextDownload('faculty_timetable.csv', [headers.join(','), ...rows].join('\n'));
+    toast.success('Faculty teaching schedule exported.');
+  };
 
   return (
-    <div className="min-h-screen bg-background">
-      <div className="border-b-2 border-border/60 bg-gradient-to-r from-primary/5 via-background to-background">
-        <div className="mx-auto max-w-7xl px-4 py-6 md:px-6">
-          <Wrapper variants={container} initial="hidden" animate="show" className="space-y-4">
-            <Wrapper variants={item}>
-              <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-                <div>
-                  <h1 className="font-display text-3xl font-bold tracking-tight">My Timetable</h1>
-                  <p className="mt-1 text-muted-foreground">Weekly teaching schedule</p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Button variant="outline" size="icon">
-                    <ChevronLeft className="w-4 h-4" />
-                  </Button>
-                  <span className="text-sm font-medium text-foreground px-3">Week 10 • Mar 4 - Mar 9</span>
-                  <Button variant="outline" size="icon">
-                    <ChevronRight className="w-4 h-4" />
-                  </Button>
-                </div>
-              </div>
-            </Wrapper>
-          </Wrapper>
+    <PageShell
+      title="My Timetable"
+      subtitle="Live weekly teaching schedule across semesters and sections"
+      icon={Calendar}
+      actions={
+        <Button variant="outline" size="sm" className="gap-1.5" onClick={handleExportSchedule}>
+          <Download className="w-4 h-4" /> Export CSV
+        </Button>
+      }
+      headerContent={
+        <div className="grid gap-4 sm:grid-cols-3">
+          <StatCard
+            label="Weekly Lectures"
+            value={isLoading ? '—' : metrics.totalClasses}
+            subtext="Total scheduled periods"
+            icon={BookOpen}
+            iconBgClassName="bg-primary text-primary-foreground"
+          />
+          <StatCard
+            label="Teaching Days"
+            value={isLoading ? '—' : metrics.teachingDays}
+            subtext="Active days this week"
+            icon={Calendar}
+            iconBgClassName="bg-info text-white"
+          />
+          <StatCard
+            label="Distinct Subjects"
+            value={isLoading ? '—' : metrics.distinctCourses}
+            subtext="Courses on schedule"
+            icon={Clock}
+            iconBgClassName="bg-success text-white"
+          />
         </div>
-      </div>
-
-      <div className="mx-auto max-w-7xl px-4 py-6 md:px-6">
+      }
+    >
+      {isError ? (
+        <ErrorState
+          title="Unable to load your teaching timetable"
+          onRetry={() => refetch()}
+        />
+      ) : isLoading ? (
+        <Card className="border-2 border-border/60 p-6 space-y-3">
+          <div className="grid grid-cols-6 gap-3">
+            {TIMETABLE_DAYS.map((day) => (
+              <Skeleton key={day} className="h-44" />
+            ))}
+          </div>
+        </Card>
+      ) : entries.length === 0 ? (
+        <EmptyState
+          asCard
+          icon={Calendar}
+          title="No Classes Scheduled"
+          description="Your teaching timetable will appear once your HOD publishes assignments."
+        />
+      ) : (
         <Card className="border-2 border-border/60 overflow-hidden">
-          <CardHeader className="pb-0">
-            <CardTitle className="font-display">Weekly Schedule</CardTitle>
-            <CardDescription>Your teaching timetable for the current week</CardDescription>
+          <CardHeader>
+            <CardTitle className="font-display">Weekly Teaching Grid</CardTitle>
+            <CardDescription>
+              Synchronized directly with published departmental timetables
+            </CardDescription>
           </CardHeader>
           <CardContent className="p-0">
             <div className="overflow-x-auto">
-              <div className="min-w-[800px]">
-                <div className="grid grid-cols-7 border-b-2 border-border">
-                  {DAYS.map((day) => (
-                    <div
-                      key={day}
-                      className="p-4 text-center border-r border-border last:border-r-0"
-                    >
-                      <span className="font-display text-sm font-semibold text-foreground">{day}</span>
-                    </div>
-                  ))}
-                </div>
-                
-                <div className="grid grid-cols-7 min-h-[500px]">
-                  {DAYS.map((day, dayIndex) => {
-                    const classes = getClassesForDay(day);
+              <div className="min-w-[820px]">
+                <div className="grid grid-cols-6 border-y border-border bg-muted/40">
+                  {TIMETABLE_DAYS.map((day) => {
+                    const isToday = currentDay === day;
                     return (
                       <div
                         key={day}
-                        className="border-r border-border last:border-r-0 p-2 space-y-2"
+                        className={cn(
+                          'p-3 text-center border-r border-border last:border-r-0 flex items-center justify-center gap-1.5',
+                          isToday && 'bg-primary/10 text-primary'
+                        )}
                       >
-                        {classes.length > 0 ? (
-                          classes.map((cls, idx) => (
-                            <motion.div
-                              key={`${day}-${idx}`}
-                              initial={{ opacity: 0, scale: 0.95 }}
-                              animate={{ opacity: 1, scale: 1 }}
-                              transition={{ delay: dayIndex * 0.05 + idx * 0.1 }}
-                              className={cn(
-                                "p-3 rounded-lg border-2 transition-all duration-200 hover:shadow-md",
-                                dayIndex % 2 === 0 
-                                  ? "bg-primary/5 border-primary/20 hover:border-primary/40" 
-                                  : "bg-violet-50 border-violet-200 hover:border-violet-300"
-                              )}
+                        <span className="font-display text-sm font-semibold">{day}</span>
+                        {isToday && (
+                          <Badge className="text-[10px] px-1.5 py-0">Today</Badge>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="grid grid-cols-6 min-h-[380px]">
+                  {TIMETABLE_DAYS.map((day) => {
+                    const dayClasses = byDay[day] || [];
+                    const isToday = currentDay === day;
+                    return (
+                      <div
+                        key={day}
+                        className={cn(
+                          'border-r border-border last:border-r-0 p-2.5 space-y-2.5',
+                          isToday && 'bg-primary/[0.03]'
+                        )}
+                      >
+                        {dayClasses.length > 0 ? (
+                          dayClasses.map((cls, idx) => (
+                            <div
+                              key={cls.id || `${day}-${cls.period}-${idx}`}
+                              className="p-3 rounded-xl border-2 border-primary/25 bg-primary/5 hover:border-primary/50 transition-colors space-y-1.5"
                             >
-                              <div className="flex items-center gap-2 mb-2">
-                                <Clock className="w-3.5 h-3.5 text-muted-foreground" />
-                                <span className="text-xs font-medium text-muted-foreground">{cls.time}</span>
+                              <div className="flex items-center justify-between gap-1 text-[11px] text-muted-foreground font-mono">
+                                <span>P{cls.period}</span>
+                                <span>
+                                  {cls.timeSlot || TIMETABLE_TIME_SLOT_LABELS[cls.period] || ''}
+                                </span>
                               </div>
-                              <p className="font-semibold text-foreground text-sm leading-tight mb-1">
-                                {cls.course}
+                              <p className="font-semibold text-foreground text-sm leading-tight">
+                                {cls.subjectName || cls.subjectCode}
                               </p>
                               <p className="text-xs text-muted-foreground">
-                                {cls.code} • Section {cls.section}
+                                {cls.subjectCode}
+                                {cls.section ? ` • Sec ${cls.section}` : ''}
                               </p>
-                              <div className="flex items-center gap-1 mt-2 text-xs text-muted-foreground">
-                                <MapPin className="w-3 h-3" />
-                                {cls.room}
+                              <div className="flex items-center gap-1 pt-1 text-xs text-muted-foreground">
+                                <MapPin className="w-3 h-3 text-primary shrink-0" />
+                                <span>{cls.roomNumber || 'TBA'}</span>
                               </div>
-                            </motion.div>
+                            </div>
                           ))
                         ) : (
-                          <div className="h-full flex items-center justify-center">
-                            <span className="text-xs text-muted-foreground">-</span>
+                          <div className="h-full min-h-[160px] flex items-center justify-center">
+                            <span className="text-xs text-muted-foreground/60">—</span>
                           </div>
                         )}
                       </div>
@@ -142,78 +209,7 @@ export default function FacultyTimetable() {
             </div>
           </CardContent>
         </Card>
-
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4 mt-6">
-          <Card className="border-2 border-border/60">
-            <CardContent className="p-4">
-              <div className="flex items-center gap-3">
-                <div className="p-2 rounded-lg bg-primary/10">
-                  <BookOpen className="w-5 h-5 text-primary" />
-                </div>
-                <div>
-                  <p className="text-sm text-muted-foreground">Total Classes</p>
-                  <p className="font-display text-xl font-bold">
-                    {Object.values(TIMETABLE_DATA).flat().length}
-                  </p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card className="border-2 border-border/60">
-            <CardContent className="p-4">
-              <div className="flex items-center gap-3">
-                <div className="p-2 rounded-lg bg-blue-500">
-                  <Clock className="w-5 h-5 text-white" />
-                </div>
-                <div>
-                  <p className="text-sm text-muted-foreground">Total Hours</p>
-                  <p className="font-display text-xl font-bold">
-                    {Object.values(TIMETABLE_DATA).flat().reduce((acc, cls) => {
-                      const parts = cls.time.split(' - ');
-                      const start = parseInt(parts[0]?.split(':')[0] || '0');
-                      const end = parseInt(parts[1]?.split(':')[0] || '0');
-                      return acc + (end - start);
-                    }, 0)}h
-                  </p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card className="border-2 border-border/60">
-            <CardContent className="p-4">
-              <div className="flex items-center gap-3">
-                <div className="p-2 rounded-lg bg-violet-500">
-                  <Calendar className="w-5 h-5 text-white" />
-                </div>
-                <div>
-                  <p className="text-sm text-muted-foreground">Teaching Days</p>
-                  <p className="font-display text-xl font-bold">
-                    {Object.keys(TIMETABLE_DATA).filter(day => TIMETABLE_DATA[day as keyof typeof TIMETABLE_DATA].length > 0).length}
-                  </p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card className="border-2 border-border/60">
-            <CardContent className="p-4">
-              <div className="flex items-center gap-3">
-                <div className="p-2 rounded-lg bg-amber-500">
-                  <BookOpen className="w-5 h-5 text-white" />
-                </div>
-                <div>
-                  <p className="text-sm text-muted-foreground">Courses</p>
-                  <p className="font-display text-xl font-bold">
-                    {new Set(Object.values(TIMETABLE_DATA).flat().map(c => c.code)).size}
-                  </p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-      </div>
-    </div>
+      )}
+    </PageShell>
   );
 }

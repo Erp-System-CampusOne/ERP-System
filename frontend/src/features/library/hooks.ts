@@ -5,42 +5,42 @@ import {
   createLibraryBook,
   issueLibraryBook,
   returnLibraryBook,
+  getLibraryCirculation,
+  payLibraryFine,
 } from '@/api/apiCall';
-import { getLibraryCirculation, payLibraryFine } from '@/api/customApi';
-import type { CirculationRecord, CreateLibraryBookInput, IssueLibraryBookInput, ReturnLibraryBookInput } from '@/api/apiInterface';
+import type {
+  CreateLibraryBookInput,
+  IssueLibraryBookInput,
+  ReturnLibraryBookInput,
+} from '@/api/apiInterface';
+import { queryKeys } from '@/lib/queryKeys';
 
 export function useLibraryBooks() {
   return useQuery({
-    queryKey: ['library', 'books'],
-    queryFn: async () => {
-      return await getLibraryBooks({});
-    },
+    queryKey: queryKeys.library.books(),
+    queryFn: () => getLibraryBooks({}),
   });
 }
 
-
 export function useCirculationRecords() {
   return useQuery({
-    queryKey: ['library', 'circulation'],
+    queryKey: queryKeys.library.circulation(),
     queryFn: async () => {
       const data = await getLibraryCirculation();
-      return (data || []) as CirculationRecord[];
+      return data || [];
     },
   });
 }
 
 export function useLibraryFines() {
   return useQuery({
-    queryKey: ['library', 'fines'],
-    queryFn: async () => {
-      // Usually would pass user ID, but omitting gets all or backend errors out depending on implementation
-      return await getLibraryFines({});
-    },
+    queryKey: queryKeys.library.fines(),
+    queryFn: () => getLibraryFines({}),
   });
 }
 
 function invalidateLibraryQueries(queryClient: ReturnType<typeof useQueryClient>) {
-  queryClient.invalidateQueries({ queryKey: ['library'] });
+  queryClient.invalidateQueries({ queryKey: queryKeys.library.all });
   queryClient.invalidateQueries({ queryKey: ['student', 'library'] });
 }
 

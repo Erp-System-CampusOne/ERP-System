@@ -1,11 +1,24 @@
 import React, { useState } from 'react';
+import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCreateAdminUser } from '@/features/admin/hooks';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Loader2, Plus, Copy, CheckCircle2 } from 'lucide-react';
+import { Spinner } from '@/components/ui/spinner';
+import { CredentialsResultCard } from '@/components/shared/CredentialsResultCard';
+import { hasAnyRole } from '@/lib/rbac';
+import { extractApiErrorMessage } from '@/lib/utils';
+import { Plus } from 'lucide-react';
 
 interface AddStaffDialogProps {
   role: string;
@@ -24,19 +37,19 @@ export function AddStaffDialog({
   variant,
   size,
 }: AddStaffDialogProps) {
-  const { user } = useAuth();
+  const { user, role: activeRole } = useAuth();
   const createAdminUser = useCreateAdminUser();
   const [isOpen, setIsOpen] = useState(false);
-  
+
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
-  
-  const [createdCredentials, setCreatedCredentials] = useState<{id: string, password: string} | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [createdCredentials, setCreatedCredentials] = useState<{
+    id: string;
+    password: string;
+  } | null>(null);
 
-  // Render for admin or hod
-  if (user?.role !== 'admin' && user?.role !== 'hod') {
+  if (!hasAnyRole(user, ['admin', 'hod'], activeRole)) {
     return null;
   }
 
@@ -48,22 +61,14 @@ export function AddStaffDialog({
         email,
         phone,
         role,
-        ...(defaultDepartmentId ? { departmentId: defaultDepartmentId } : {})
+        ...(defaultDepartmentId ? { departmentId: defaultDepartmentId } : {}),
       });
       if (res.success && res.credentials) {
         setCreatedCredentials(res.credentials);
+        toast.success(`${roleLabel} account provisioned successfully`);
       }
-    } catch (error) {
-      console.error(error);
-      alert('Failed to create user');
-    }
-  };
-
-  const handleCopy = () => {
-    if (createdCredentials) {
-      navigator.clipboard.writeText(`Campus ID: ${createdCredentials.id}\nPassword: ${createdCredentials.password}`);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+    } catch (error: unknown) {
+      toast.error(extractApiErrorMessage(error, `Failed to create ${roleLabel} account`));
     }
   };
 
@@ -75,10 +80,13 @@ export function AddStaffDialog({
   };
 
   return (
-    <Dialog open={isOpen} onOpenChange={(open: boolean) => {
-      setIsOpen(open);
-      if (!open) setTimeout(resetForm, 200);
-    }}>
+    <Dialog
+      open={isOpen}
+      onOpenChange={(open: boolean) => {
+        setIsOpen(open);
+        if (!open) setTimeout(resetForm, 200);
+      }}
+    >
       <DialogTrigger asChild>
         <Button variant={variant} size={size} className={className}>
           <Plus className="w-4 h-4 mr-2" />
@@ -89,60 +97,62 @@ export function AddStaffDialog({
         <DialogHeader>
           <DialogTitle>Add New {roleLabel}</DialogTitle>
           <DialogDescription>
-            {createdCredentials 
-              ? "Account created successfully. Please copy these credentials." 
-              : `Create a new ${roleLabel} account. A temporary password will be generated.`}
+            {createdCredentials
+              ? 'Account created successfully. Please copy and share these credentials securely.'
+              : `Create a new ${roleLabel} account. A unique Campus ID and temporary password will be generated.`}
           </DialogDescription>
         </DialogHeader>
 
         {createdCredentials ? (
-          <div className="space-y-4 py-4">
-            <div className="bg-success/10 text-success border border-success/20 p-4 rounded-xl flex items-start gap-3">
-              <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5" />
-              <div className="space-y-1">
-                <p className="font-medium text-sm">Success</p>
-                <p className="text-sm opacity-90">Account created. Give these credentials to the user.</p>
-              </div>
-            </div>
-            
-            <div className="space-y-3 bg-muted/50 p-4 rounded-xl border border-border">
-              <div className="space-y-1">
-                <Label className="text-xs text-muted-foreground">Campus ID (Login ID)</Label>
-                <p className="font-mono text-sm font-semibold text-primary">{createdCredentials.id}</p>
-              </div>
-              <div className="space-y-1">
-                <Label className="text-xs text-muted-foreground">Temporary Password</Label>
-                <p className="font-mono text-sm font-medium">{createdCredentials.password}</p>
-              </div>
-            </div>
-            
-            <DialogFooter className="sm:justify-between">
-              <Button type="button" variant="outline" onClick={() => setIsOpen(false)}>
-                Close
-              </Button>
-              <Button type="button" onClick={handleCopy}>
-                {copied ? <CheckCircle2 className="w-4 h-4 mr-2" /> : <Copy className="w-4 h-4 mr-2" />}
-                {copied ? 'Copied' : 'Copy Credentials'}
-              </Button>
-            </DialogFooter>
-          </div>
+          <CredentialsResultCard
+            title="Account Provisioned"
+            subtitle="The user will be prompted to set a personal password on first sign-in."
+            fields={[
+              { label: 'Campus ID (Login ID)', value: createdCredentials.id, highlight: true },
+              { label: 'Temporary Password', value: createdCredentials.password },
+            ]}
+            copyText={`Campus ID: ${createdCredentials.id}\nPassword: ${createdCredentials.password}`}
+            onDone={() => setIsOpen(false)}
+            doneLabel="Close"
+          />
         ) : (
           <form onSubmit={handleCreate} className="space-y-4 py-4">
             <div className="space-y-2">
-              <Label htmlFor="name">Full Name</Label>
-              <Input id="name" required value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. John Doe" />
+              <Label htmlFor="staff-name">Full Name</Label>
+              <Input
+                id="staff-name"
+                required
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="e.g. John Doe"
+              />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="email">Email</Label>
-              <Input id="email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="john@example.com" />
+              <Label htmlFor="staff-email">Email</Label>
+              <Input
+                id="staff-email"
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="john@campus.edu"
+              />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="phone">Phone Number</Label>
-              <Input id="phone" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Optional" />
+              <Label htmlFor="staff-phone">Phone Number</Label>
+              <Input
+                id="staff-phone"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="Optional"
+              />
             </div>
             <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setIsOpen(false)}>
+                Cancel
+              </Button>
               <Button type="submit" disabled={createAdminUser.isPending}>
-                {createAdminUser.isPending && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
+                {createAdminUser.isPending && <Spinner size="sm" className="text-current" />}
                 Create Account
               </Button>
             </DialogFooter>

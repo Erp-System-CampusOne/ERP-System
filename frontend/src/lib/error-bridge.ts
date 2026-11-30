@@ -42,7 +42,7 @@ if (typeof window !== 'undefined') {
   window.__RUNTIME_ERRORS__ = errors;
 }
 
-export function addRuntimeError(event: Omit<RuntimeErrorEvent, 'timestamp'>) {
+function addRuntimeError(event: Omit<RuntimeErrorEvent, 'timestamp'>) {
   const fullEvent: RuntimeErrorEvent = {
     ...event,
     timestamp: Date.now(),
@@ -54,11 +54,11 @@ export function addRuntimeError(event: Omit<RuntimeErrorEvent, 'timestamp'>) {
   }
 }
 
-export function getRuntimeErrors(): RuntimeErrorEvent[] {
+function getRuntimeErrors(): RuntimeErrorEvent[] {
   return [...errors];
 }
 
-export function clearRuntimeErrors(): void {
+function clearRuntimeErrors(): void {
   errors.length = 0;
   if (typeof window !== 'undefined') {
     window.__RUNTIME_ERRORS__ = errors;
@@ -74,7 +74,7 @@ export function logReactError(error: Error, errorInfo?: { componentStack?: strin
   });
 }
 
-export function initErrorBridge() {
+function initErrorBridge() {
   if (typeof window === 'undefined') return;
   const bridgeInit = (window as unknown as Record<string, unknown>).__FARCL_BRIDGE_INIT__;
   if (bridgeInit) return;
