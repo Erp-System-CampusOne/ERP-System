@@ -14,6 +14,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { getNotices, getPendingRecoveryRequestsCount, listRecoveryRequests } from '@/api/apiCall';
 import { Notice, PasswordRecoveryRequestRecord } from '@/api/apiInterface';
 import { cn } from '@/lib/utils';
+import { isApproverUser } from '@/lib/approver';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -23,7 +24,7 @@ import {
   DialogDescription,
 } from '@/components/ui/dialog';
 
-function formatDateSafe(dateVal: any, pattern: string, fallback = '—'): string {
+function formatDateSafe(dateVal: string | Date | null | undefined, pattern: string, fallback = '—'): string {
   if (!dateVal) return fallback;
   try {
     const d = new Date(dateVal);
@@ -100,6 +101,10 @@ const ANALYTICS_NAV = [
   { href: '/analytics/academic-performance', label: 'Academic', icon: BookOpen },
   { href: '/analytics/placement', label: 'Placement', icon: GraduationCap },
   { href: '/analytics/financial-health', label: 'Financial', icon: DollarSign },
+];
+
+const MANAGEMENT_NAV = [
+  ...ANALYTICS_NAV,
   { href: '/password-reset-requests', label: 'Reset Requests', icon: KeyRound },
 ];
 
@@ -110,7 +115,7 @@ const ROLE_CONFIG: Record<string, { nav: typeof STUDENT_NAV; title: string; colo
   hod: { nav: HOD_NAV, title: 'HOD Command Center', color: 'bg-primary' },
   finance_officer: { nav: FINANCE_NAV, title: 'Finance Office', color: 'bg-warning' },
   librarian: { nav: LIBRARY_NAV, title: 'Library System', color: 'bg-destructive' },
-  management: { nav: ANALYTICS_NAV, title: 'Analytics', color: 'bg-info' },
+  management: { nav: MANAGEMENT_NAV, title: 'Analytics', color: 'bg-info' },
   analytics: { nav: ANALYTICS_NAV, title: 'Analytics', color: 'bg-info' },
   examiner: { nav: FACULTY_NAV, title: 'Examiner Portal', color: 'bg-primary' },
 };
@@ -182,14 +187,13 @@ export function AppLayout({ children }: AppLayoutProps) {
   }, []);
 
   // Fetch real authenticated notices from GET /api/notices filtered by role and department
-  const userDept = user?.department || (user as any)?.studentProfile?.department?.name || (user as any)?.facultyProfile?.department?.name;
+  const userDept =
+    user?.department ||
+    user?.studentProfile?.department?.name ||
+    user?.facultyProfile?.department?.name;
   const navigate = useNavigate();
 
-  const userRole = (role || user?.role || '').toLowerCase();
-  const userRoles = (user?.roles || []).map((r: string) => r.toLowerCase());
-  const isApprover =
-    ['admin', 'hod', 'management', 'director', 'principal', 'super_admin'].includes(userRole) ||
-    userRoles.some((r: string) => ['admin', 'hod', 'management', 'director', 'principal', 'super_admin'].includes(r));
+  const isApprover = isApproverUser(user, role);
   const [activeNotificationTab, setActiveNotificationTab] = useState<'notices' | 'resets'>('notices');
 
   // Pending recovery requests query for authorized approvers
@@ -252,47 +256,37 @@ export function AppLayout({ children }: AppLayoutProps) {
     refetchOnWindowFocus: false,
   });
 
-  // Track read/seen notices per user via localStorage
-  const [seenNoticeIds, setSeenNoticeIds] = useState<string[]>(() => {
+  // Track read/seen notices per user via localStorage without synchronous effect setState
+  const currentUserId = user?.id;
+  const [seenOverridesByUser, setSeenOverridesByUser] = useState<Record<string, string[]>>({});
+  const seenNoticeIds: string[] = React.useMemo(() => {
+    if (!currentUserId) return [];
+    if (seenOverridesByUser[currentUserId]) return seenOverridesByUser[currentUserId];
     try {
-      if (!user?.id) return [];
-      const stored = localStorage.getItem(`campusone_seen_notices_${user.id}`);
+      const stored = localStorage.getItem(`campusone_seen_notices_${currentUserId}`);
       return stored ? JSON.parse(stored) : [];
     } catch {
       return [];
     }
-  });
-
-  useEffect(() => {
-    if (!user?.id) {
-      setSeenNoticeIds([]);
-      return;
-    }
-    try {
-      const stored = localStorage.getItem(`campusone_seen_notices_${user.id}`);
-      setSeenNoticeIds(stored ? JSON.parse(stored) : []);
-    } catch {
-      setSeenNoticeIds([]);
-    }
-  }, [user?.id]);
+  }, [currentUserId, seenOverridesByUser]);
 
   const markAllAsSeen = () => {
-    if (!user?.id || notices.length === 0) return;
+    if (!currentUserId || notices.length === 0) return;
     const allIds = Array.from(new Set([...seenNoticeIds, ...notices.map((n) => n.id)]));
-    setSeenNoticeIds(allIds);
+    setSeenOverridesByUser((prev) => ({ ...prev, [currentUserId]: allIds }));
     try {
-      localStorage.setItem(`campusone_seen_notices_${user.id}`, JSON.stringify(allIds));
+      localStorage.setItem(`campusone_seen_notices_${currentUserId}`, JSON.stringify(allIds));
     } catch (e) {
       console.error('Failed to store seen notices', e);
     }
   };
 
   const markNoticeAsSeen = (id: string) => {
-    if (!user?.id || seenNoticeIds.includes(id)) return;
+    if (!currentUserId || seenNoticeIds.includes(id)) return;
     const updated = [...seenNoticeIds, id];
-    setSeenNoticeIds(updated);
+    setSeenOverridesByUser((prev) => ({ ...prev, [currentUserId]: updated }));
     try {
-      localStorage.setItem(`campusone_seen_notices_${user.id}`, JSON.stringify(updated));
+      localStorage.setItem(`campusone_seen_notices_${currentUserId}`, JSON.stringify(updated));
     } catch (e) {
       console.error('Failed to store seen notice', e);
     }
@@ -308,21 +302,12 @@ export function AppLayout({ children }: AppLayoutProps) {
     ? unreadNotices.length + pendingResetCount
     : unreadNotices.length;
 
-  useEffect(() => {
-    if (isNotificationsOpen && notices.length > 0 && activeNotificationTab === 'notices') {
-      const hasUnseen = notices.some((n) => !seenNoticeIds.includes(n.id));
-      if (hasUnseen) {
-        markAllAsSeen();
-      }
-    }
-  }, [isNotificationsOpen, notices, seenNoticeIds, activeNotificationTab]);
-
   const roleKey = (role || user?.role || '').toLowerCase();
   const config = ROLE_CONFIG[roleKey] || (roleKey === 'principal' || roleKey === 'director' ? ROLE_CONFIG.management : ROLE_CONFIG.student);
   const navItems = config?.nav || STUDENT_NAV;
 
-  const handleLogout = () => {
-    logout();
+  const handleLogout = async () => {
+    await logout();
     window.location.href = '/login';
   };
 
@@ -406,12 +391,8 @@ export function AppLayout({ children }: AppLayoutProps) {
                   const willOpen = !isNotificationsOpen;
                   setIsNotificationsOpen(willOpen);
                   setIsProfileOpen(false);
-                  if (willOpen) {
-                    if (isApprover && pendingResetCount > 0 && unreadNotices.length === 0) {
-                      setActiveNotificationTab('resets');
-                    } else if (activeNotificationTab === 'notices') {
-                      markAllAsSeen();
-                    }
+                  if (willOpen && isApprover && pendingResetCount > 0 && unreadNotices.length === 0) {
+                    setActiveNotificationTab('resets');
                   }
                 }}
                 aria-label={`Notifications${totalBadgeCount > 0 ? ` (${totalBadgeCount} unread)` : ''}`}
@@ -500,10 +481,7 @@ export function AppLayout({ children }: AppLayoutProps) {
                     <div className="flex border-b border-border bg-muted/20">
                       <button
                         type="button"
-                        onClick={() => {
-                          setActiveNotificationTab('notices');
-                          markAllAsSeen();
-                        }}
+                        onClick={() => setActiveNotificationTab('notices')}
                         className={cn(
                           "flex-1 py-2 px-3 text-xs font-semibold flex items-center justify-center gap-1.5 border-b-2 transition-colors",
                           activeNotificationTab === 'notices'
@@ -701,10 +679,7 @@ export function AppLayout({ children }: AppLayoutProps) {
                     {activeNotificationTab === 'resets' && isApprover ? (
                       <Link
                         to="/password-reset-requests"
-                        onClick={() => {
-                          setIsNotificationsOpen(false);
-                          navigate('/password-reset-requests');
-                        }}
+                        onClick={() => setIsNotificationsOpen(false)}
                         className="text-primary hover:underline font-semibold flex items-center gap-1 w-full justify-center h-7 text-xs"
                       >
                         Open Approval Dashboard ({pendingResetCount}) <ArrowRight className="w-3.5 h-3.5" />
@@ -919,7 +894,7 @@ export function AppLayout({ children }: AppLayoutProps) {
                 {activeNoticeModal.title}
               </DialogTitle>
               <DialogDescription className="text-xs text-muted-foreground">
-                Published on {format(new Date(activeNoticeModal.publishedAt), 'MMMM d, yyyy')}
+                Published on {formatDateSafe(activeNoticeModal.publishedAt, 'MMMM d, yyyy')}
                 {activeNoticeModal.department ? ` • Department: ${activeNoticeModal.department}` : ' • Institution-Wide'}
               </DialogDescription>
             </DialogHeader>

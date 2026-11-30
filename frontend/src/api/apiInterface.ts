@@ -1074,7 +1074,7 @@ export interface PasswordRecoveryRequestRecord {
   email: string;
   maskedEmail?: string;
   department?: string;
-  status: 'pending_approval' | 'approved' | 'rejected' | 'reset_link_sent' | 'completed' | 'expired';
+  status: 'pending_approval' | 'pending' | 'approved' | 'rejected' | 'reset_link_sent' | 'completed' | 'expired';
   approverUserId?: string | null;
   reason?: string | null;
   reviewNotes?: string | null;
@@ -1108,6 +1108,13 @@ export interface ListRecoveryRequestsOutput {
   success: boolean;
   message?: string;
   requests: PasswordRecoveryRequestRecord[];
+  summary?: {
+    total: number;
+    pending: number;
+    approved: number;
+    rejected: number;
+    expired: number;
+  };
 }
 
 export interface ApproveRecoveryRequestInput {

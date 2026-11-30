@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { motion } from 'motion/react';
+import { motion, useReducedMotion } from 'motion/react';
 import { format } from 'date-fns';
+import { toast } from 'sonner';
 import {
   KeyRound,
   ShieldAlert,
@@ -9,30 +10,36 @@ import {
   XCircle,
   Clock,
   Search,
-  Filter,
   RefreshCw,
   Copy,
   Check,
   AlertTriangle,
   Mail,
-  User as UserIcon,
   Building2,
   Calendar,
-  Lock,
-  ArrowRight,
   ShieldCheck
 } from 'lucide-react';
 
 import { useAuth } from '@/contexts/AuthContext';
 import { listRecoveryRequests, approveRecoveryRequest, rejectRecoveryRequest } from '@/api/apiCall';
 import type { PasswordRecoveryRequestRecord } from '@/api/apiInterface';
+import { isApproverUser } from '@/lib/approver';
+import { extractApiErrorMessage } from '@/lib/timetableUtils';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent } from '@/components/ui/card';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
 
-function formatDateSafe(dateVal: any, pattern: string, fallback = '—'): string {
+function formatDateSafe(dateVal: string | Date | null | undefined, pattern: string, fallback = '—'): string {
   if (!dateVal) return fallback;
   try {
     const d = new Date(dateVal);
@@ -44,14 +51,12 @@ function formatDateSafe(dateVal: any, pattern: string, fallback = '—'): string
 }
 
 export default function PasswordResetRequests() {
-  const { user } = useAuth();
+  const { user, role } = useAuth();
   const queryClient = useQueryClient();
+  const reduceMotion = useReducedMotion();
+  const MotionBanner = reduceMotion ? 'div' : motion.div;
 
-  const userRole = (user?.role || '').toLowerCase();
-  const userRoles = (user?.roles || []).map((r: string) => r.toLowerCase());
-  const isAuthorized =
-    ['admin', 'hod', 'management', 'director', 'principal', 'super_admin'].includes(userRole) ||
-    userRoles.some((r: string) => ['admin', 'hod', 'management', 'director', 'principal', 'super_admin'].includes(r));
+  const isAuthorized = isApproverUser(user, role);
 
   // Filters & Search
   const [filterStatus, setFilterStatus] = useState<string>('pending_approval');
@@ -104,36 +109,52 @@ export default function PasswordResetRequests() {
 
   const requests: PasswordRecoveryRequestRecord[] = data?.requests || [];
 
-  // Count summaries
-  const pendingCount = requests.filter(r => r.status === 'pending_approval').length;
-  const approvedCount = requests.filter(r => r.status === 'approved' || r.status === 'reset_link_sent' || r.status === 'completed').length;
-  const rejectedCount = requests.filter(r => r.status === 'rejected').length;
-  const totalCount = requests.length;
+  // Scope-wide count summaries (fall back to loaded rows if summary is omitted)
+  const pendingCount =
+    data?.summary?.pending ??
+    requests.filter((r) => r.status === 'pending_approval' || r.status === 'pending').length;
+  const approvedCount =
+    data?.summary?.approved ??
+    requests.filter(
+      (r) => r.status === 'approved' || r.status === 'reset_link_sent' || r.status === 'completed',
+    ).length;
+  const rejectedCount =
+    data?.summary?.rejected ?? requests.filter((r) => r.status === 'rejected').length;
+  const totalCount = data?.summary?.total ?? requests.length;
 
   // Approve Mutation
   const approveMutation = useMutation({
-    mutationFn: async ({ id, notes }: { id: string; notes?: string }) => {
+    mutationFn: async ({
+      id,
+      notes,
+    }: {
+      id: string;
+      notes?: string;
+      campusId: string;
+      name?: string;
+    }) => {
       return await approveRecoveryRequest(id, notes);
     },
     onSuccess: (res, variables) => {
-      // Invalidate queries to refresh counts and list
       queryClient.invalidateQueries({ queryKey: ['password-reset-requests'] });
       queryClient.invalidateQueries({ queryKey: ['layout', 'pending-recovery-count'] });
       queryClient.invalidateQueries({ queryKey: ['layout', 'pending-recovery-requests'] });
-      queryClient.invalidateQueries({ queryKey: ['layout', 'pending-recovery-requests'] });
 
-      // Handle unconfigured SMTP link fallback for development / test verification
-      if (res.resetLink && selectedRequestForApprove) {
+      if (res.resetLink) {
         setGeneratedResetLink({
           url: res.resetLink,
-          campusId: selectedRequestForApprove.campusId,
-          name: selectedRequestForApprove.targetUser?.name
+          campusId: variables.campusId,
+          name: variables.name,
         });
       }
 
+      toast.success(res.message || `Approved password recovery request for ${variables.campusId}.`);
       setSelectedRequestForApprove(null);
       setApprovalNotes('');
-    }
+    },
+    onError: (err: unknown) => {
+      toast.error(extractApiErrorMessage(err, 'Failed to approve recovery request.'));
+    },
   });
 
   // Reject Mutation
@@ -141,13 +162,17 @@ export default function PasswordResetRequests() {
     mutationFn: async ({ id, reason }: { id: string; reason?: string }) => {
       return await rejectRecoveryRequest(id, reason);
     },
-    onSuccess: () => {
+    onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ['password-reset-requests'] });
       queryClient.invalidateQueries({ queryKey: ['layout', 'pending-recovery-count'] });
       queryClient.invalidateQueries({ queryKey: ['layout', 'pending-recovery-requests'] });
+      toast.success(res.message || 'Recovery request rejected.');
       setSelectedRequestForReject(null);
       setRejectionReason('');
-    }
+    },
+    onError: (err: unknown) => {
+      toast.error(extractApiErrorMessage(err, 'Failed to reject recovery request.'));
+    },
   });
 
   const handleCopyLink = () => {
@@ -205,9 +230,8 @@ export default function PasswordResetRequests() {
 
       {/* Generated In-App Reset Link Callout (When Outbound SMTP is Unconfigured in Dev) */}
       {generatedResetLink && (
-        <motion.div
-          initial={{ opacity: 0, y: -10 }}
-          animate={{ opacity: 1, y: 0 }}
+        <MotionBanner
+          {...(reduceMotion ? {} : { initial: { opacity: 0, y: -10 }, animate: { opacity: 1, y: 0 } })}
           className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 space-y-3"
         >
           <div className="flex items-start gap-3">
@@ -245,7 +269,7 @@ export default function PasswordResetRequests() {
               <XCircle className="w-4 h-4" />
             </Button>
           </div>
-        </motion.div>
+        </MotionBanner>
       )}
 
       {/* Metric Cards */}
@@ -390,7 +414,7 @@ export default function PasswordResetRequests() {
             <AlertTriangle className="w-10 h-10 text-destructive mx-auto" />
             <p className="text-sm font-medium text-destructive">Failed to load recovery requests.</p>
             <p className="text-xs text-muted-foreground max-w-sm mx-auto">
-              {(error as any)?.message || 'An unexpected error occurred communicating with the server.'}
+              {extractApiErrorMessage(error, 'An unexpected error occurred communicating with the server.')}
             </p>
             <Button size="sm" variant="outline" onClick={() => refetch()} className="text-xs">
               Try Again
@@ -569,33 +593,31 @@ export default function PasswordResetRequests() {
       </Card>
 
       {/* Confirmation Modal: Approve Request */}
-      {selectedRequestForApprove && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <motion.div
-            initial={{ opacity: 0, scale: 0.95 }}
-            animate={{ opacity: 1, scale: 1 }}
-            className="w-full max-w-md bg-background border border-border rounded-xl shadow-2xl overflow-hidden"
-          >
-            <div className="px-6 py-4 border-b border-border bg-muted/30 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
-                  <Check className="w-4 h-4" />
-                </div>
-                <h3 className="font-display font-bold text-base text-foreground">
-                  Confirm Approval
-                </h3>
+      <Dialog
+        open={Boolean(selectedRequestForApprove)}
+        onOpenChange={(open) => {
+          if (!open && !approveMutation.isPending) {
+            setSelectedRequestForApprove(null);
+          }
+        }}
+      >
+        <DialogContent className="max-w-md border border-border">
+          <DialogHeader>
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+                <Check className="w-4 h-4" />
               </div>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-8 w-8 text-muted-foreground"
-                onClick={() => setSelectedRequestForApprove(null)}
-              >
-                <XCircle className="w-4 h-4" />
-              </Button>
+              <div>
+                <DialogTitle className="font-display text-base">Confirm Approval</DialogTitle>
+                <DialogDescription className="text-xs">
+                  Issue a single-use password reset token
+                </DialogDescription>
+              </div>
             </div>
+          </DialogHeader>
 
-            <div className="p-6 space-y-4">
+          {selectedRequestForApprove && (
+            <div className="space-y-4">
               <div className="rounded-lg bg-muted/40 p-3.5 border border-border/80 space-y-2 text-xs">
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Requester:</span>
@@ -609,23 +631,29 @@ export default function PasswordResetRequests() {
                 </div>
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Department:</span>
-                  <span>{selectedRequestForApprove.department || selectedRequestForApprove.targetUser?.department || 'Institution-Wide'}</span>
+                  <span>
+                    {selectedRequestForApprove.department ||
+                      selectedRequestForApprove.targetUser?.department ||
+                      'Institution-Wide'}
+                  </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Registered Email:</span>
-                  <span className="font-mono">{selectedRequestForApprove.maskedEmail}</span>
+                  <span className="font-mono">
+                    {selectedRequestForApprove.maskedEmail || selectedRequestForApprove.email}
+                  </span>
                 </div>
                 {selectedRequestForApprove.reason && (
                   <div className="pt-1 border-t border-border/60">
                     <span className="text-muted-foreground block mb-0.5">Stated Reason:</span>
-                    <span className="italic text-foreground">"{selectedRequestForApprove.reason}"</span>
+                    <span className="italic text-foreground">&ldquo;{selectedRequestForApprove.reason}&rdquo;</span>
                   </div>
                 )}
               </div>
 
               <div className="text-xs text-muted-foreground space-y-1">
                 <p>
-                  Approving this request generates a secure, single-use, 15-minute recovery token and dispatches the reset link directly to the requester's registered email address.
+                  Approving this request generates a secure, single-use, 15-minute recovery token and dispatches the reset link directly to the requester&apos;s registered email address.
                 </p>
                 <p className="font-medium text-foreground">
                   The reset link is never sent to the approver.
@@ -645,7 +673,7 @@ export default function PasswordResetRequests() {
                 />
               </div>
 
-              <div className="flex items-center justify-end gap-2 pt-2">
+              <DialogFooter>
                 <Button
                   variant="outline"
                   size="sm"
@@ -660,7 +688,9 @@ export default function PasswordResetRequests() {
                   onClick={() =>
                     approveMutation.mutate({
                       id: selectedRequestForApprove.id,
-                      notes: approvalNotes
+                      notes: approvalNotes,
+                      campusId: selectedRequestForApprove.campusId,
+                      name: selectedRequestForApprove.targetUser?.name,
                     })
                   }
                   disabled={approveMutation.isPending}
@@ -675,46 +705,46 @@ export default function PasswordResetRequests() {
                     'Confirm & Send Reset Link'
                   )}
                 </Button>
-              </div>
+              </DialogFooter>
             </div>
-          </motion.div>
-        </div>
-      )}
+          )}
+        </DialogContent>
+      </Dialog>
 
       {/* Confirmation Modal: Reject Request */}
-      {selectedRequestForReject && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <motion.div
-            initial={{ opacity: 0, scale: 0.95 }}
-            animate={{ opacity: 1, scale: 1 }}
-            className="w-full max-w-md bg-background border border-border rounded-xl shadow-2xl overflow-hidden"
-          >
-            <div className="px-6 py-4 border-b border-border bg-destructive/5 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-full bg-destructive/10 text-destructive flex items-center justify-center">
-                  <XCircle className="w-4 h-4" />
-                </div>
-                <h3 className="font-display font-bold text-base text-destructive">
-                  Reject Recovery Request
-                </h3>
-              </div>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-8 w-8 text-muted-foreground"
-                onClick={() => setSelectedRequestForReject(null)}
-              >
+      <Dialog
+        open={Boolean(selectedRequestForReject)}
+        onOpenChange={(open) => {
+          if (!open && !rejectMutation.isPending) {
+            setSelectedRequestForReject(null);
+          }
+        }}
+      >
+        <DialogContent className="max-w-md border border-border">
+          <DialogHeader>
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-full bg-destructive/10 text-destructive flex items-center justify-center">
                 <XCircle className="w-4 h-4" />
-              </Button>
+              </div>
+              <div>
+                <DialogTitle className="font-display text-base text-destructive">
+                  Reject Recovery Request
+                </DialogTitle>
+                <DialogDescription className="text-xs">
+                  Record rejection reason in institutional audit logs
+                </DialogDescription>
+              </div>
             </div>
+          </DialogHeader>
 
-            <div className="p-6 space-y-4">
+          {selectedRequestForReject && (
+            <div className="space-y-4">
               <p className="text-xs text-muted-foreground">
                 You are about to reject the password recovery request for{' '}
                 <span className="font-semibold text-foreground">
                   {selectedRequestForReject.targetUser?.name} ({selectedRequestForReject.campusId})
-                </span>.
-                The user will receive an institutional notification informing them that their recovery request was rejected.
+                </span>
+                .
               </p>
 
               <div className="space-y-1.5">
@@ -730,7 +760,7 @@ export default function PasswordResetRequests() {
                 />
               </div>
 
-              <div className="flex items-center justify-end gap-2 pt-2">
+              <DialogFooter>
                 <Button
                   variant="outline"
                   size="sm"
@@ -746,7 +776,7 @@ export default function PasswordResetRequests() {
                   onClick={() =>
                     rejectMutation.mutate({
                       id: selectedRequestForReject.id,
-                      reason: rejectionReason
+                      reason: rejectionReason,
                     })
                   }
                   disabled={rejectMutation.isPending}
@@ -761,11 +791,11 @@ export default function PasswordResetRequests() {
                     'Confirm Rejection'
                   )}
                 </Button>
-              </div>
+              </DialogFooter>
             </div>
-          </motion.div>
-        </div>
-      )}
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

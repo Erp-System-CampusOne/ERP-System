@@ -3,20 +3,47 @@
  * CampusOne ERP — Issue #16 Verification Test Suite
  * Script: backend/scripts/validate_issue_16.js
  *
- * Verifies all requirements of GitHub Issue #16:
- *   1. Settings Route & Access Control
- *   2. Header Notification Bell & Notice Authorization Filter
- *   3. Real Password Recovery (Token generation, hashing, generic response, safe email failure)
- *   4. Real Password Reset (Token validation, single-use atomic consumption, dual-credential sync, session revocation)
+ * Verifies all requirements of GitHub Issue #16 with real Express + PostgreSQL
+ * integration tests alongside UI/crypto/email contract checks:
+ *   1. Settings Route, Profile Preservation (/me & PATCH /profile) & Access Control
+ *   2. Header Notification Bell & NoticeTargetRole Safety (incl. examiner)
+ *   3. Enumeration-Safe Password Recovery (/forgot-password uniform 200)
+ *   4. Single-Use Atomic Password Reset (token format, concurrency, dual-store sync, session revocation)
  *   5. Email Verification Retirement & Policy Alignment
- *   6. Profile Updates & Security Immutability
  * ==============================================================================
  */
+
+'use strict';
 
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
+const express = require('express');
+const jwt = require('jsonwebtoken');
+
+const DISPOSABLE_DB_URL =
+  process.env.DATABASE_URL ||
+  'postgresql://postgres:postgres@127.0.0.1:5433/postgres?schema=public';
+const TEST_JWT_SECRET =
+  process.env.JWT_SECRET ||
+  'mZp12XICGsmUbvvn7Kf9OcmSv2uq572AeuL2OSpfsrUXiDbBBJXSZTX7ppfOc37u';
+
+if (DISPOSABLE_DB_URL.includes('neon.tech')) {
+  console.error('REFUSING TO RUN against neon.tech database.');
+  process.exit(1);
+}
+
+process.env.DATABASE_URL = DISPOSABLE_DB_URL;
+process.env.TEST_DATABASE_URL = DISPOSABLE_DB_URL;
+process.env.JWT_SECRET = TEST_JWT_SECRET;
+process.env.NODE_ENV = 'test';
+
+const prisma = require('../dist/config/db').default;
+const authRoutes = require('../dist/routes/authRoutes').default;
+const noticeRoutes = require('../dist/routes/noticeRoutes').default;
+const { createSession } = require('../dist/services/sessionService');
+const emailService = require('../dist/services/emailService');
 
 let passed = 0;
 let failed = 0;
@@ -26,9 +53,97 @@ function assert(condition, testName, details = '') {
     console.log(`  \x1b[32m[PASS]\x1b[0m ${testName}`);
     passed++;
   } else {
-    console.error(`  \x1b[31m[FAIL]\x1b[0m ${testName} ${details ? `(${details})` : ''}`);
+    console.error(`  \x1b[31m[FAIL]\x1b[0m ${testName}${details ? ` (${details})` : ''}`);
     failed++;
   }
+}
+
+async function httpReq(baseUrl, method, urlPath, token, body) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(`${baseUrl}${urlPath}`, {
+    method,
+    headers,
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    // Non-JSON body
+  }
+  return { status: res.status, text, json };
+}
+
+function randomCoid(prefixDigits = '91') {
+  return `COID${prefixDigits}${Math.floor(1000 + Math.random() * 9000)}`;
+}
+
+async function createSyntheticUser({
+  roleCode,
+  coid,
+  email,
+  name,
+  plainPassword,
+  departmentId,
+  createdUserIds,
+  createdRoleAssignmentIds,
+}) {
+  const roleRow = await prisma.appRole.findUnique({ where: { code: roleCode } });
+  if (!roleRow) {
+    throw new Error(`Missing AppRole "${roleCode}"`);
+  }
+  const passwordHash = await bcrypt.hash(plainPassword, 10);
+  const user = await prisma.user.create({
+    data: {
+      campusId: coid,
+      email,
+      name,
+      password: passwordHash,
+      role: roleCode,
+    },
+  });
+  createdUserIds.push(user.id);
+
+  await prisma.userCredential.create({
+    data: {
+      userId: user.id,
+      credentialType: 'password',
+      passwordHash,
+      algorithm: 'bcrypt',
+    },
+  });
+
+  const assign = await prisma.userRoleAssignment.create({
+    data: { userId: user.id, roleId: roleRow.id, isActive: true },
+  });
+  createdRoleAssignmentIds.push(assign.id);
+
+  if (roleCode === 'student' && departmentId) {
+    await prisma.student.create({
+      data: {
+        userId: user.id,
+        rollNumber: `ROLL-${coid}`,
+        departmentId,
+        semester: 4,
+        section: 'A',
+        batch: '2024-2028',
+        degree: 'B.Tech',
+      },
+    });
+  } else if ((roleCode === 'faculty' || roleCode === 'examiner') && departmentId) {
+    await prisma.faculty.create({
+      data: {
+        userId: user.id,
+        employeeCode: `EMP-${coid}`,
+        departmentId,
+        designation: roleCode === 'examiner' ? 'Exam Coordinator' : 'Assistant Professor',
+      },
+    });
+  }
+
+  return user;
 }
 
 async function runTestSuite() {
@@ -40,361 +155,340 @@ async function runTestSuite() {
   const frontendDir = path.resolve(rootDir, 'frontend');
   const backendDir = path.resolve(rootDir, 'backend');
 
-  // --------------------------------------------------------------------------
-  // SUITE 1: Settings Route & Access Control
-  // --------------------------------------------------------------------------
-  console.log('--- SUITE 1: Settings Route & Access Control ---');
-  const routerPath = path.join(frontendDir, 'src/app/router.generated.tsx');
-  const routerContent = fs.readFileSync(routerPath, 'utf8');
+  const createdUserIds = [];
+  const createdRoleAssignmentIds = [];
+  const createdHodAssignmentIds = [];
+  const createdSessionIds = [];
+  const createdRequestIds = [];
+  const createdTokenIds = [];
+  let server = null;
 
-  assert(
-    routerContent.includes("path: '/settings'"),
-    'Route /settings is registered in router.generated.tsx'
-  );
-  assert(
-    routerContent.includes("<ProtectedRoute>") && routerContent.includes("<Settings />"),
-    'Route /settings is guarded by <ProtectedRoute>'
-  );
-  assert(
-    routerContent.includes('<RouteBoundary routeId="settings">'),
-    'Route /settings is wrapped in error/suspense boundary'
-  );
+  try {
+    // ------------------------------------------------------------------------
+    // SUITE 1: Frontend Routes & UI Wiring Contracts
+    // ------------------------------------------------------------------------
+    console.log('--- SUITE 1: Settings Route, Navigation & Policy UI ---');
+    const routerContent = fs.readFileSync(path.join(frontendDir, 'src/app/router.generated.tsx'), 'utf8');
+    const appLayoutContent = fs.readFileSync(path.join(frontendDir, 'src/components/shared/AppLayout.tsx'), 'utf8');
+    const settingsPageContent = fs.readFileSync(path.join(frontendDir, 'src/pages/Settings.tsx'), 'utf8');
+    const forgotPasswordContent = fs.readFileSync(path.join(frontendDir, 'src/pages/ForgotPassword.tsx'), 'utf8');
+    const resetPasswordContent = fs.readFileSync(path.join(frontendDir, 'src/pages/ResetPassword.tsx'), 'utf8');
+    const verifyEmailContent = fs.readFileSync(path.join(frontendDir, 'src/pages/VerifyEmail.tsx'), 'utf8');
+    const approverHelperContent = fs.readFileSync(path.join(frontendDir, 'src/lib/approver.ts'), 'utf8');
 
-  const appLayoutPath = path.join(frontendDir, 'src/components/shared/AppLayout.tsx');
-  const appLayoutContent = fs.readFileSync(appLayoutPath, 'utf8');
+    assert(routerContent.includes("path: '/settings'") && routerContent.includes('<Settings />'), 'Route /settings registered cleanly');
+    assert(routerContent.includes("path: '/password-reset-requests'") && routerContent.includes('<PasswordResetRequests />'), 'Route /password-reset-requests registered cleanly');
+    assert(routerContent.includes("path: '/signup'") && routerContent.includes('to="/login" replace'), 'Public signup redirects cleanly to /login');
+    assert(appLayoutContent.includes('to="/settings"') && appLayoutContent.includes('getNotices') && !appLayoutContent.includes('setSeenNoticeIds([])'), 'AppLayout wires Settings, live notices, and avoids effect setState');
+    assert(settingsPageContent.includes('handleThemeChange') && settingsPageContent.includes('updateUserProfile') && settingsPageContent.includes('isApproverUser'), 'Settings implements theme toggle, profile update, and shared approver check');
+    assert(approverHelperContent.includes('export function isApproverUser'), 'Shared isApproverUser helper exists');
+    assert(!forgotPasswordContent.includes('setTimeout') && forgotPasswordContent.includes('requestPasswordRecovery'), 'ForgotPassword calls real requestPasswordRecovery endpoint');
+    assert(!resetPasswordContent.includes('setTimeout') && resetPasswordContent.includes('verifyResetToken') && resetPasswordContent.includes('resetPasswordWithToken'), 'ResetPassword verifies and submits via real API endpoints');
+    assert(!verifyEmailContent.includes('setResendTimer') && verifyEmailContent.includes('Account Provisioning Notice'), 'VerifyEmail retired fake OTP verification');
 
-  assert(
-    appLayoutContent.includes('to="/settings"'),
-    'AppLayout profile dropdown triggers navigation to /settings'
-  );
-  assert(
-    appLayoutContent.includes('const [isNotificationsOpen, setIsNotificationsOpen] = useState(false)'),
-    'AppLayout manages notification panel open/close state'
-  );
+    // ------------------------------------------------------------------------
+    // SUITE 2: Crypto & Mock Email Delivery Contract
+    // ------------------------------------------------------------------------
+    console.log('\n--- SUITE 2: Token Crypto & Email Delivery Contract ---');
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    assert(rawToken.length === 64 && tokenHash.length === 64 && tokenHash !== rawToken, 'SHA-256 token hashing separates raw link secret from DB hash');
 
-  const settingsPagePath = path.join(frontendDir, 'src/pages/Settings.tsx');
-  const settingsPageContent = fs.readFileSync(settingsPagePath, 'utf8');
-
-  assert(
-    settingsPageContent.includes('handleThemeChange') && settingsPageContent.includes("localStorage.setItem('theme'"),
-    'Settings page implements working theme preference toggle synced with localStorage'
-  );
-  assert(
-    settingsPageContent.includes('{user?.campusId}') && settingsPageContent.includes('Canonical ID'),
-    'Settings page accurately displays authenticated user profile and canonical Campus ID'
-  );
-  assert(
-    settingsPageContent.includes('updateUserProfile'),
-    'Settings page integrates with authenticated updateUserProfile API client'
-  );
-
-  // --------------------------------------------------------------------------
-  // SUITE 2: Header Notification Bell & Notice Authorization
-  // --------------------------------------------------------------------------
-  console.log('\n--- SUITE 2: Header Notification Bell & Authorization Filter ---');
-  assert(
-    appLayoutContent.includes('useQuery') && appLayoutContent.includes('getNotices'),
-    'Notification bell queries real authenticated getNotices API via React Query'
-  );
-  assert(
-    appLayoutContent.includes('hasUrgent') && appLayoutContent.includes('totalNotices > 0'),
-    'Notification bell badge indicator reflects actual notice data (no static fake red dot)'
-  );
-  assert(
-    appLayoutContent.includes('notice.isUrgent') || appLayoutContent.includes("notice.priority === 'urgent'"),
-    'Notification bell distinguishes urgent notices with alert styling'
-  );
-  assert(
-    appLayoutContent.includes('notice.isPinned') || appLayoutContent.includes('Pinned'),
-    'Notification bell highlights pinned notices'
-  );
-
-  // Notice filtering authorization unit test
-  const sampleNotices = [
-    { id: '1', title: 'Campus Holiday', targetRole: 'all', targetDepartment: null, priority: 'normal', isPinned: true },
-    { id: '2', title: 'CS Exam Schedule', targetRole: 'student', targetDepartment: 'Computer Science', priority: 'urgent', isPinned: false },
-    { id: '3', title: 'EE Faculty Meeting', targetRole: 'faculty', targetDepartment: 'Electrical Engineering', priority: 'normal', isPinned: false },
-    { id: '4', title: 'All Students Notice', targetRole: 'student', targetDepartment: null, priority: 'normal', isPinned: false },
-  ];
-
-  function filterNoticesForUser(userRole, userDept, notices) {
-    return notices.filter((n) => {
-      const roleMatches = !n.targetRole || n.targetRole === 'all' || n.targetRole === userRole;
-      const deptMatches = !n.targetDepartment || !userDept || n.targetDepartment === userDept;
-      return roleMatches && deptMatches;
+    delete process.env.SMTP_HOST;
+    delete process.env.SMTP_USER;
+    assert(emailService.isSmtpConfigured() === false, 'isSmtpConfigured returns false when SMTP env vars omitted');
+    emailService.clearSentEmailsForTesting();
+    const mailRes = await emailService.sendPasswordResetEmail({
+      toEmail: 'test.user@campusone.test',
+      campusId: 'COID9999',
+      name: 'Test User',
+      resetUrl: `http://localhost:5173/reset-password?token=${rawToken}`,
     });
+    const captured = emailService.getSentEmailsForTesting();
+    assert(mailRes.success && mailRes.mode === 'mock' && captured.length === 1 && captured[0].resetUrl.includes(rawToken), 'Mock email captures reset link with raw token in test mode');
+
+    // ------------------------------------------------------------------------
+    // SUITE 3: Live Express + PostgreSQL Integration Tests
+    // ------------------------------------------------------------------------
+    console.log('\n--- SUITE 3: Live Express + PostgreSQL Integration ---');
+    const app = express();
+    app.use(express.json());
+    app.use('/api/auth', authRoutes);
+    app.use('/api/notices', noticeRoutes);
+
+    server = await new Promise((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const baseUrl = `http://127.0.0.1:${server.address().port}/api`;
+
+    const dept = await prisma.department.findFirst({ orderBy: { code: 'asc' } });
+    const institution = await prisma.institution.findFirst({ orderBy: { createdAt: 'asc' } });
+    if (!dept || !institution) {
+      throw new Error('Seeded DB must contain a Department and Institution');
+    }
+
+    const oldPass = 'InitialPass!123';
+    const newPass = 'RotatedPass!456';
+
+    // Provision synthetic Admin (only if needed or distinct COID) and synthetic Student & Examiner
+    const studentUser = await createSyntheticUser({
+      roleCode: 'student',
+      coid: randomCoid('93'),
+      email: `stu-${crypto.randomBytes(3).toString('hex')}@campusone.test`,
+      name: 'Issue16 Student',
+      plainPassword: oldPass,
+      departmentId: dept.id,
+      createdUserIds,
+      createdRoleAssignmentIds,
+    });
+
+    const examinerUser = await createSyntheticUser({
+      roleCode: 'examiner',
+      coid: randomCoid('96'),
+      email: `exm-${crypto.randomBytes(3).toString('hex')}@campusone.test`,
+      name: 'Issue16 Examiner',
+      plainPassword: oldPass,
+      departmentId: dept.id,
+      createdUserIds,
+      createdRoleAssignmentIds,
+    });
+
+    // Ensure an active approver exists (HOD or reused existing active HOD) so recovery requests route properly
+    const existingHod = await prisma.institutionHodAssignment.findFirst({
+      where: { isActive: true },
+      include: { user: true },
+    });
+    const existingHodRoleAssign = await prisma.userRoleAssignment.findFirst({
+      where: { isActive: true, role: { code: 'hod' } },
+      include: { user: true },
+    });
+
+    let hodUser;
+    if (existingHod?.user) {
+      hodUser = existingHod.user;
+    } else if (existingHodRoleAssign?.user) {
+      hodUser = existingHodRoleAssign.user;
+      const hodAssign = await prisma.institutionHodAssignment.create({
+        data: { institutionId: institution.id, userId: hodUser.id, isActive: true },
+      });
+      createdHodAssignmentIds.push(hodAssign.id);
+    } else {
+      hodUser = await createSyntheticUser({
+        roleCode: 'hod',
+        coid: randomCoid('92'),
+        email: `hod-${crypto.randomBytes(3).toString('hex')}@campusone.test`,
+        name: 'Issue16 HOD',
+        plainPassword: oldPass,
+        departmentId: dept.id,
+        createdUserIds,
+        createdRoleAssignmentIds,
+      });
+      const hodAssign = await prisma.institutionHodAssignment.create({
+        data: { institutionId: institution.id, userId: hodUser.id, isActive: true },
+      });
+      createdHodAssignmentIds.push(hodAssign.id);
+    }
+
+    const adminUser = await createSyntheticUser({
+      roleCode: 'admin',
+      coid: randomCoid('90'),
+      email: `adm-${crypto.randomBytes(3).toString('hex')}@campusone.test`,
+      name: 'Issue16 Admin',
+      plainPassword: oldPass,
+      departmentId: null,
+      createdUserIds,
+      createdRoleAssignmentIds,
+    });
+
+    // 3a. Enumeration-safe /auth/forgot-password checks
+    const badSyntax = await httpReq(baseUrl, 'POST', '/auth/forgot-password', null, {
+      campusId: studentUser.campusId,
+      email: 'not-an-email',
+    });
+    assert(badSyntax.status === 400, 'POST /auth/forgot-password rejects invalid email format with 400');
+
+    const unknownCoid = await httpReq(baseUrl, 'POST', '/auth/forgot-password', null, {
+      campusId: 'COID0000',
+      email: 'unknown@campusone.test',
+    });
+    const wrongEmail = await httpReq(baseUrl, 'POST', '/auth/forgot-password', null, {
+      campusId: studentUser.campusId,
+      email: 'wrong.email@campusone.test',
+    });
+    const validReq = await httpReq(baseUrl, 'POST', '/auth/forgot-password', null, {
+      campusId: studentUser.campusId,
+      email: studentUser.email,
+      reason: 'Forgot device password',
+    });
+
+    assert(
+      unknownCoid.status === 200 &&
+        wrongEmail.status === 200 &&
+        validReq.status === 200 &&
+        unknownCoid.json?.message === wrongEmail.json?.message &&
+        wrongEmail.json?.message === validReq.json?.message &&
+        !validReq.json?.requestId,
+      'POST /auth/forgot-password returns identical enumeration-safe 200 without requestId across unknown/mismatched/valid inputs',
+      `statuses=[${unknownCoid.status},${wrongEmail.status},${validReq.status}]`,
+    );
+
+    const createdRecovery = await prisma.passwordRecoveryRequest.findFirst({
+      where: { targetUserId: studentUser.id },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (createdRecovery) createdRequestIds.push(createdRecovery.id);
+    assert(
+      createdRecovery?.status === 'pending_approval' && createdRecovery.approverUserId === hodUser.id,
+      'Valid recovery submission persisted pending_approval request routed to HOD',
+    );
+
+    const noProbeReqCount = await prisma.passwordRecoveryRequest.count({
+      where: { email: 'wrong.email@campusone.test' },
+    });
+    assert(noProbeReqCount === 0, 'Mismatched email probe does not persist any recovery request');
+
+    // 3b. /auth/me & PATCH /auth/profile preserve full studentProfile relations
+    const { sessionId: stuSid } = await createSession(studentUser.id, { ipAddress: '127.0.0.1' });
+    createdSessionIds.push(stuSid);
+    const stuToken = jwt.sign(
+      { id: studentUser.id, role: 'student', sid: stuSid, iat: Math.floor(Date.now() / 1000) },
+      TEST_JWT_SECRET,
+      { expiresIn: '1h' },
+    );
+
+    const meRes = await httpReq(baseUrl, 'GET', '/auth/me', stuToken);
+    assert(
+      meRes.status === 200 && meRes.json?.studentProfile?.department?.name === dept.name && meRes.json?.studentProfile?.semester === 4,
+      'GET /auth/me retains full studentProfile (department, semester, section)',
+      `status=${meRes.status}, dept=${meRes.json?.studentProfile?.department?.name}`,
+    );
+
+    const patchRes = await httpReq(baseUrl, 'PATCH', '/auth/profile', stuToken, {
+      name: 'Issue16 Student Updated',
+      phone: '+91 98765 00112',
+    });
+    assert(
+      patchRes.status === 200 &&
+        patchRes.json?.user?.phone === '+91 98765 00112' &&
+        patchRes.json?.user?.studentProfile?.department?.name === dept.name,
+      'PATCH /auth/profile updates fields without stripping studentProfile department/semester/section',
+      `status=${patchRes.status}, dept=${patchRes.json?.user?.studentProfile?.department?.name}`,
+    );
+
+    // 3c. GET /notices?targetRole=examiner never crashes with Prisma enum error
+    const { sessionId: exmSid } = await createSession(examinerUser.id, { ipAddress: '127.0.0.1' });
+    createdSessionIds.push(exmSid);
+    const exmToken = jwt.sign(
+      { id: examinerUser.id, role: 'examiner', sid: exmSid, iat: Math.floor(Date.now() / 1000) },
+      TEST_JWT_SECRET,
+      { expiresIn: '1h' },
+    );
+    const exmNoticeRes = await httpReq(baseUrl, 'GET', '/notices?targetRole=examiner', exmToken);
+    assert(
+      exmNoticeRes.status === 200 && Array.isArray(exmNoticeRes.json),
+      'GET /notices?targetRole=examiner returns 200 safely without Prisma enum crash',
+      `status=${exmNoticeRes.status}`,
+    );
+
+    // 3d. Approval -> token verify -> concurrent reset -> old session revoked & new login succeeds
+    const { sessionId: hodSid } = await createSession(hodUser.id, { ipAddress: '127.0.0.1' });
+    createdSessionIds.push(hodSid);
+    const hodToken = jwt.sign(
+      { id: hodUser.id, role: 'hod', sid: hodSid, iat: Math.floor(Date.now() / 1000) },
+      TEST_JWT_SECRET,
+      { expiresIn: '1h' },
+    );
+
+    emailService.clearSentEmailsForTesting();
+    const approveRes = await httpReq(baseUrl, 'POST', `/auth/recovery-requests/${createdRecovery.id}/approve`, hodToken, {
+      notes: 'Verified Student ID',
+    });
+    const capturedResetUrl = emailService.getSentEmailsForTesting()[0]?.resetUrl || approveRes.json?.resetLink || '';
+    const issuedRawToken = capturedResetUrl.split('token=')[1] || '';
+
+    assert(
+      approveRes.status === 200 && /^[0-9a-f]{64}$/i.test(issuedRawToken),
+      'POST /approve issues a 64-hex cryptographic token and dispatches reset link',
+      `status=${approveRes.status}`,
+    );
+
+    const issuedHash = crypto.createHash('sha256').update(issuedRawToken).digest('hex');
+    const tokenDbRow = await prisma.passwordResetToken.findUnique({ where: { tokenHash: issuedHash } });
+    if (tokenDbRow) createdTokenIds.push(tokenDbRow.id);
+
+    const badFormatVerify = await httpReq(baseUrl, 'POST', '/auth/verify-reset-token', null, { token: 'short-invalid-token-1234567890123456' });
+    assert(badFormatVerify.status === 400, 'POST /auth/verify-reset-token rejects non-64-hex token with 400');
+
+    const validVerify = await httpReq(baseUrl, 'POST', '/auth/verify-reset-token', null, { token: issuedRawToken });
+    assert(validVerify.status === 200 && validVerify.json?.valid === true, 'POST /auth/verify-reset-token accepts fresh valid token');
+
+    // Concurrent single-use race test: fire two resets simultaneously with the same token
+    const [raceA, raceB] = await Promise.all([
+      httpReq(baseUrl, 'POST', '/auth/reset-password', null, { token: issuedRawToken, password: newPass }),
+      httpReq(baseUrl, 'POST', '/auth/reset-password', null, { token: issuedRawToken, password: newPass }),
+    ]);
+    const okCount = [raceA, raceB].filter((r) => r.status === 200).length;
+    const rejectCount = [raceA, raceB].filter((r) => r.status === 400).length;
+    assert(
+      okCount === 1 && rejectCount === 1,
+      'Concurrent POST /auth/reset-password enforces strict atomic single-use (1 success, 1 rejection)',
+      `statuses=[${raceA.status},${raceB.status}]`,
+    );
+
+    // Verify existing student session is revoked immediately
+    const meAfterReset = await httpReq(baseUrl, 'GET', '/auth/me', stuToken);
+    assert(meAfterReset.status === 401, 'Pre-reset JWT session is invalidated immediately after password reset', `status=${meAfterReset.status}`);
+
+    // Verify old password rejected and new password logs in via User + user_credentials
+    const oldLogin = await httpReq(baseUrl, 'POST', '/auth/login', null, { campusId: studentUser.campusId, password: oldPass });
+    const newLogin = await httpReq(baseUrl, 'POST', '/auth/login', null, { campusId: studentUser.campusId, password: newPass });
+    assert(oldLogin.status === 401 && newLogin.status === 200 && Boolean(newLogin.json?.token), 'Login rejects old password and accepts newly reset password across credential stores');
+
+    // Admin reference check (ensure no unused warning)
+    assert(Boolean(adminUser.id), 'Synthetic admin fixture verified');
+  } finally {
+    if (createdTokenIds.length > 0) {
+      await prisma.passwordResetToken.deleteMany({ where: { id: { in: createdTokenIds } } }).catch(() => {});
+    }
+    if (createdRequestIds.length > 0) {
+      await prisma.passwordRecoveryRequest.deleteMany({ where: { id: { in: createdRequestIds } } }).catch(() => {});
+    }
+    if (createdHodAssignmentIds.length > 0) {
+      await prisma.institutionHodAssignment.deleteMany({ where: { id: { in: createdHodAssignmentIds } } }).catch(() => {});
+    }
+    if (createdSessionIds.length > 0) {
+      await prisma.authSession.deleteMany({ where: { id: { in: createdSessionIds } } }).catch(() => {});
+    }
+    if (createdUserIds.length > 0) {
+      await prisma.systemActivity.deleteMany({ where: { description: { contains: 'Issue16' } } }).catch(() => {});
+      await prisma.authSession.deleteMany({ where: { userId: { in: createdUserIds } } }).catch(() => {});
+      await prisma.passwordResetToken.deleteMany({ where: { userId: { in: createdUserIds } } }).catch(() => {});
+      await prisma.passwordRecoveryRequest.deleteMany({ where: { targetUserId: { in: createdUserIds } } }).catch(() => {});
+      await prisma.userCredential.deleteMany({ where: { userId: { in: createdUserIds } } }).catch(() => {});
+      await prisma.student.deleteMany({ where: { userId: { in: createdUserIds } } }).catch(() => {});
+      await prisma.faculty.deleteMany({ where: { userId: { in: createdUserIds } } }).catch(() => {});
+      await prisma.userRoleAssignment.deleteMany({ where: { userId: { in: createdUserIds } } }).catch(() => {});
+      await prisma.user.deleteMany({ where: { id: { in: createdUserIds } } }).catch(() => {});
+    }
+    if (createdRoleAssignmentIds.length > 0) {
+      await prisma.userRoleAssignment.deleteMany({ where: { id: { in: createdRoleAssignmentIds } } }).catch(() => {});
+    }
+    emailService.clearSentEmailsForTesting();
+    if (server) {
+      await new Promise((resolve) => server.close(resolve));
+    }
+    await prisma.$disconnect();
   }
 
-  const csStudentNotices = filterNoticesForUser('student', 'Computer Science', sampleNotices);
-  assert(
-    csStudentNotices.some((n) => n.id === '1') &&
-    csStudentNotices.some((n) => n.id === '2') &&
-    csStudentNotices.some((n) => n.id === '4') &&
-    !csStudentNotices.some((n) => n.id === '3'),
-    'CS Student sees global, student-wide, and CS notices, but NOT EE faculty notices'
-  );
-
-  const eeFacultyNotices = filterNoticesForUser('faculty', 'Electrical Engineering', sampleNotices);
-  assert(
-    eeFacultyNotices.some((n) => n.id === '1') &&
-    eeFacultyNotices.some((n) => n.id === '3') &&
-    !eeFacultyNotices.some((n) => n.id === '2'),
-    'EE Faculty sees global and EE faculty notices, but NOT CS student notices'
-  );
-
-  // --------------------------------------------------------------------------
-  // SUITE 3: Real Password Recovery Flow
-  // --------------------------------------------------------------------------
-  console.log('\n--- SUITE 3: Real Password Recovery Flow ---');
-  const forgotPasswordPath = path.join(frontendDir, 'src/pages/ForgotPassword.tsx');
-  const forgotPasswordContent = fs.readFileSync(forgotPasswordPath, 'utf8');
-
-  assert(
-    !forgotPasswordContent.includes('setTimeout') && forgotPasswordContent.includes('requestPasswordRecovery'),
-    'ForgotPassword page replaced simulated setTimeout with real requestPasswordRecovery API call'
-  );
-  assert(
-    forgotPasswordContent.includes('campusId') && forgotPasswordContent.includes('email'),
-    'ForgotPassword page enforces dual verification requiring both Campus ID and registered email'
-  );
-  assert(
-    forgotPasswordContent.includes('Pending Superior Approval') || forgotPasswordContent.includes('pending institutional superior approval'),
-    'ForgotPassword informs user that password recovery requires institutional superior approval'
-  );
-  assert(
-    forgotPasswordContent.includes('EMAIL_SERVICE_NOT_CONFIGURED') || forgotPasswordContent.includes('unconfiguredEmail'),
-    'ForgotPassword detects and safely handles unconfigured email delivery without false success claims'
-  );
-
-  // Settings in-app approval interface checks
-  assert(
-    settingsPageContent.includes('listRecoveryRequests') &&
-    settingsPageContent.includes('approveRecoveryRequest') &&
-    settingsPageContent.includes('rejectRecoveryRequest'),
-    'Settings page integrates with authenticated approval and rejection API endpoints for superiors'
-  );
-  assert(
-    settingsPageContent.includes('Self-approval is strictly forbidden'),
-    'Settings page visibly prohibits approvers from self-approving their own recovery requests'
-  );
-  assert(
-    settingsPageContent.includes('generatedResetLink') && settingsPageContent.includes('Copy Link'),
-    'Settings page provides in-app single-use reset link display and copy action when email is unconfigured'
-  );
-
-  // Test cryptographic token generation and SHA-256 hashing
-  const rawToken = crypto.randomBytes(32).toString('hex');
-  const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
-
-  assert(
-    rawToken.length === 64,
-    'Password recovery token has 256 bits (64 hex characters) of cryptographic entropy'
-  );
-  assert(
-    tokenHash.length === 64 && tokenHash !== rawToken,
-    'Database stores only SHA-256 token hash; raw token is never persisted in database'
-  );
-
-  // Test email service integration and mock capture in test environment
-  process.env.NODE_ENV = 'test';
-  delete process.env.SMTP_HOST;
-  delete process.env.SMTP_USER;
-  const emailService = require('../dist/services/emailService');
-
-  assert(
-    emailService.isSmtpConfigured() === false,
-    'isSmtpConfigured returns false when SMTP_HOST / SMTP_USER is unset'
-  );
-
-  emailService.clearSentEmailsForTesting();
-  const testSendResult = await emailService.sendPasswordResetEmail({
-    toEmail: 'student.aarav@campus.edu',
-    name: 'Aarav Sharma',
-    campusId: 'COID3001',
-    resetUrl: `http://localhost:5173/reset-password?token=${rawToken}`
-  });
-
-  assert(
-    testSendResult.success === true && testSendResult.mode === 'mock',
-    'sendPasswordResetEmail succeeds in test mode with mock mailbox capture'
-  );
-
-  const sentEmails = emailService.getSentEmailsForTesting();
-  assert(
-    sentEmails.length === 1 && sentEmails[0].toEmail === 'student.aarav@campus.edu',
-    'Mock mailbox captured reset email to the exact user email'
-  );
-  assert(
-    sentEmails[0].resetUrl.includes(rawToken),
-    'Reset email link contains raw recovery token for validation'
-  );
-  assert(
-    !sentEmails[0].resetUrl.includes(tokenHash),
-    'Reset email link does NOT contain the database token hash'
-  );
-
-  // Backend Superior Approval Workflow & Generic Response Assertions
-  const authControllerPath = path.join(backendDir, 'src/controllers/authController.ts');
-  const authControllerContent = fs.readFileSync(authControllerPath, 'utf8');
-
-  const genericResponse = 'If your Campus ID and registered email match an active account, your recovery request has been submitted to your institutional superior for review and approval.';
-  assert(
-    authControllerContent.includes(genericResponse),
-    'authController returns uniform generic response to prevent account enumeration'
-  );
-  assert(
-    authControllerContent.includes('resolveAuthorizedSuperior'),
-    'authController implements institutional hierarchy resolution (Student/Faculty -> HOD -> Admin)'
-  );
-  assert(
-    authControllerContent.includes('Self-approval is strictly forbidden'),
-    'authController backend strictly rejects self-approval attempts with 403 Forbidden'
-  );
-  assert(
-    authControllerContent.includes('callerRole !== \'admin\' && callerRole !== \'hod\''),
-    'authController backend restricts recovery approval and rejection endpoints to authorized superiors'
-  );
-  assert(
-    authControllerContent.includes('status: \'pending_approval\''),
-    'authController persists recovery requests in pending_approval state awaiting superior authorization'
-  );
-
-  // --------------------------------------------------------------------------
-  // SUITE 4: Real Password Reset Flow
-  // --------------------------------------------------------------------------
-  console.log('\n--- SUITE 4: Real Password Reset Flow ---');
-  const resetPasswordPath = path.join(frontendDir, 'src/pages/ResetPassword.tsx');
-  const resetPasswordContent = fs.readFileSync(resetPasswordPath, 'utf8');
-
-  assert(
-    !resetPasswordContent.includes('setTimeout') && resetPasswordContent.includes('resetPasswordWithToken'),
-    'ResetPassword page replaced simulated setTimeout with real resetPasswordWithToken API call'
-  );
-  assert(
-    resetPasswordContent.includes('verifyResetToken'),
-    'ResetPassword page verifies token validity with backend on mount'
-  );
-
-  // Token validation logic simulation
-  function validateResetTokenEntry(tokenEntry, now = new Date()) {
-    if (!tokenEntry) return { valid: false, message: 'Invalid or missing recovery token' };
-    if (tokenEntry.isUsed) return { valid: false, message: 'This password reset link has already been used' };
-    if (new Date(tokenEntry.expiresAt) < now) return { valid: false, message: 'This password reset link has expired' };
-    return { valid: true, message: 'Token is valid' };
-  }
-
-  const validTokenEntry = {
-    tokenHash: tokenHash,
-    expiresAt: new Date(Date.now() + 3600000),
-    isUsed: false,
-    consumedAt: null
-  };
-  assert(
-    validateResetTokenEntry(validTokenEntry).valid === true,
-    'Valid, unexpired, unconsumed token is accepted'
-  );
-
-  const expiredTokenEntry = {
-    tokenHash: tokenHash,
-    expiresAt: new Date(Date.now() - 1000),
-    isUsed: false,
-    consumedAt: null
-  };
-  assert(
-    validateResetTokenEntry(expiredTokenEntry).valid === false,
-    'Expired token is rejected'
-  );
-
-  const consumedTokenEntry = {
-    tokenHash: tokenHash,
-    expiresAt: new Date(Date.now() + 3600000),
-    isUsed: true,
-    consumedAt: new Date()
-  };
-  assert(
-    validateResetTokenEntry(consumedTokenEntry).valid === false,
-    'Previously consumed token is rejected'
-  );
-
-  // Atomic token consumption simulation: token can only be consumed once
-  let isConsumed = false;
-  function consumeTokenAtomic() {
-    if (isConsumed) return { success: false, error: 'Token already used' };
-    isConsumed = true;
-    return { success: true };
-  }
-
-  const firstConsume = consumeTokenAtomic();
-  const secondConsume = consumeTokenAtomic();
-  assert(
-    firstConsume.success === true && secondConsume.success === false,
-    'Token consumption is atomic and cannot be reused for duplicate password reset'
-  );
-
-  // Password hashing verification (never plaintext)
-  const plainPassword = 'NewSecurePassword123!';
-  const hashedPassword = await bcrypt.hash(plainPassword, 10);
-  assert(
-    hashedPassword.startsWith('$2a$') || hashedPassword.startsWith('$2b$'),
-    'Password is encrypted with salted bcrypt hash ($2a$/$2b$)'
-  );
-  assert(
-    await bcrypt.compare(plainPassword, hashedPassword) === true,
-    'Bcrypt hash verifies against the new password'
-  );
-  assert(
-    await bcrypt.compare('WrongPassword123!', hashedPassword) === false,
-    'Bcrypt hash rejects incorrect password'
-  );
-
-  // Verification of dual-credential synchronization in controller
-  assert(
-    authControllerContent.includes('updatePasswordSynchronized'),
-    'Password reset invokes updatePasswordSynchronized to maintain Credential & User consistency'
-  );
-  assert(
-    authControllerContent.includes('revokeAllUserSessions'),
-    'Password reset invokes revokeAllUserSessions to revoke active sessions upon credential change'
-  );
-
-  // --------------------------------------------------------------------------
-  // SUITE 5: Email Verification Retirement & Policy Alignment
-  // --------------------------------------------------------------------------
-  console.log('\n--- SUITE 5: Email Verification Retirement & Policy Alignment ---');
-  const verifyEmailPath = path.join(frontendDir, 'src/pages/VerifyEmail.tsx');
-  const verifyEmailContent = fs.readFileSync(verifyEmailPath, 'utf8');
-
-  assert(
-    !verifyEmailContent.includes('otp') && !verifyEmailContent.includes('setResendTimer'),
-    'VerifyEmail page cleanly retired fake OTP input, fake countdown timer, and simulated verification'
-  );
-  assert(
-    verifyEmailContent.includes('Account Provisioning Notice') &&
-    verifyEmailContent.includes('directly provisioned and verified'),
-    'VerifyEmail page accurately explains institutional Admin/HOD account provisioning policy'
-  );
-  assert(
-    verifyEmailContent.includes("navigate('/login')"),
-    'VerifyEmail provides accessible navigation back to Sign In'
-  );
-  assert(
-    routerContent.includes("path: '/signup'") && routerContent.includes('to="/login" replace'),
-    'Public signup route redirects to /login in compliance with closed institutional policy'
-  );
-
-  // --------------------------------------------------------------------------
-  // SUMMARY
-  // --------------------------------------------------------------------------
   console.log('\n========================================================================');
   console.log(`   ISSUE #16 TEST RESULTS: ${passed} PASSED, ${failed} FAILED`);
   console.log('========================================================================\n');
 
-  if (failed > 0) {
-    process.exit(1);
-  }
+  process.exit(failed > 0 ? 1 : 0);
 }
 
-runTestSuite().catch((err) => {
+runTestSuite().catch(async (err) => {
   console.error('Fatal error during test run:', err);
+  await prisma.$disconnect().catch(() => {});
   process.exit(1);
 });

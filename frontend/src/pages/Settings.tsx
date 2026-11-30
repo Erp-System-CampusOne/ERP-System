@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { motion, useReducedMotion } from 'motion/react';
 import { 
   User as UserIcon, 
@@ -25,7 +26,8 @@ import {
 
 import { useAuth } from '@/contexts/AuthContext';
 import { updateUserProfile, listRecoveryRequests, approveRecoveryRequest, rejectRecoveryRequest } from '@/api/apiCall';
-import type { PasswordRecoveryRequestRecord } from '@/api/apiInterface';
+import type { PasswordRecoveryRequestRecord, User } from '@/api/apiInterface';
+import { isApproverUser } from '@/lib/approver';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -41,71 +43,18 @@ const item = {
   show: { opacity: 1, y: 0, transition: { duration: 0.35, ease: [0.25, 0.46, 0.45, 0.94] as const } },
 };
 
-export default function Settings() {
-  const navigate = useNavigate();
-  const { user, updateUser } = useAuth();
-  const reduceMotion = useReducedMotion();
-  const Wrapper = reduceMotion ? 'div' : motion.div;
-
-  // Active Tab: personal profile or credential approvals
-  const isApprover = user?.role === 'admin' || user?.role === 'hod';
-  const [activeTab, setActiveTab] = useState<'profile' | 'recovery'>('profile');
-
-  // Theme management synchronized with HTML element & localStorage
-  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    if (typeof window !== 'undefined') {
-      return (localStorage.getItem('theme') as 'light' | 'dark') || 
-        (document.documentElement.classList.contains('dark') ? 'dark' : 'light');
-    }
-    return 'light';
-  });
-
-  // Profile editable fields
+function ProfileInformationForm({
+  user,
+  updateUser,
+}: {
+  user: User | null;
+  updateUser: (updatedUser: Partial<User>) => void;
+}) {
   const [phone, setPhone] = useState(user?.phone || '');
   const [name, setName] = useState(user?.name || '');
-  const [prevUserId, setPrevUserId] = useState(user?.id);
-
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [saveError, setSaveError] = useState('');
-
-  // Password Recovery Approvals State (for HODs & Admins)
-  const [recoveryRequests, setRecoveryRequests] = useState<PasswordRecoveryRequestRecord[]>([]);
-  const [isLoadingRequests, setIsLoadingRequests] = useState(isApprover);
-  const [requestsError, setRequestsError] = useState('');
-  const [filterStatus, setFilterStatus] = useState<string>('all');
-
-  const [approvingId, setApprovingId] = useState<string | null>(null);
-  const [approvalNotes, setApprovalNotes] = useState('');
-  const [rejectingId, setRejectingId] = useState<string | null>(null);
-  const [rejectionReason, setRejectionReason] = useState('');
-  const [actionLoading, setActionLoading] = useState(false);
-  const [actionMessage, setActionMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
-
-  // Generated In-App Reset Link display (when outbound email is unconfigured)
-  const [generatedResetLink, setGeneratedResetLink] = useState<{
-    url: string;
-    campusId: string;
-    name?: string;
-  } | null>(null);
-  const [copiedLink, setCopiedLink] = useState(false);
-
-  if (user && user.id !== prevUserId) {
-    setPrevUserId(user.id);
-    setPhone(user.phone || '');
-    setName(user.name || '');
-  }
-
-  const handleThemeChange = (newTheme: 'light' | 'dark') => {
-    setTheme(newTheme);
-    if (newTheme === 'dark') {
-      document.documentElement.classList.add('dark');
-      localStorage.setItem('theme', 'dark');
-    } else {
-      document.documentElement.classList.remove('dark');
-      localStorage.setItem('theme', 'light');
-    }
-  };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -138,11 +87,171 @@ export default function Settings() {
       } else {
         setSaveError('Failed to update profile settings.');
       }
-    } catch (err: any) {
-      setSaveError(err.message || 'An error occurred while updating profile.');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'An error occurred while updating profile.';
+      setSaveError(msg);
     } finally {
       setIsSaving(false);
     }
+  };
+
+  return (
+    <Card className="border-2 shadow-sm">
+      <CardHeader>
+        <div className="flex items-center gap-2">
+          <UserIcon className="w-5 h-5 text-primary" />
+          <div>
+            <CardTitle className="text-lg">Profile Information</CardTitle>
+            <CardDescription>Update your personal contact details</CardDescription>
+          </div>
+        </div>
+      </CardHeader>
+      <CardContent>
+        <form onSubmit={handleSaveProfile} className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-2">
+              <Label htmlFor="campusId" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                Campus ID (Canonical)
+              </Label>
+              <div className="relative">
+                <Input
+                  id="campusId"
+                  value={user?.campusId || ''}
+                  disabled
+                  className="bg-muted font-mono font-bold text-foreground cursor-not-allowed pr-8"
+                />
+                <Lock className="w-4 h-4 text-muted-foreground absolute right-2.5 top-1/2 -translate-y-1/2" />
+              </div>
+              <p className="text-[11px] text-muted-foreground">Managed by system administration</p>
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="email" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                Official Email
+              </Label>
+              <div className="relative">
+                <Input
+                  id="email"
+                  value={user?.email || ''}
+                  disabled
+                  className="bg-muted text-foreground cursor-not-allowed pr-8"
+                />
+                <Lock className="w-4 h-4 text-muted-foreground absolute right-2.5 top-1/2 -translate-y-1/2" />
+              </div>
+              <p className="text-[11px] text-muted-foreground">Institutional communication record</p>
+            </div>
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-2">
+              <Label htmlFor="name" className="text-xs font-semibold uppercase tracking-wider">
+                Full Name
+              </Label>
+              <Input
+                id="name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Your full name"
+                required
+              />
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="phone" className="text-xs font-semibold uppercase tracking-wider">
+                Contact Phone
+              </Label>
+              <Input
+                id="phone"
+                type="tel"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="+91 98765 43210"
+              />
+            </div>
+          </div>
+
+          {saveError && (
+            <div className="p-3 rounded-lg bg-destructive/10 text-destructive text-sm font-medium">
+              {saveError}
+            </div>
+          )}
+
+          {saveSuccess && (
+            <div className="p-3 rounded-lg bg-green-500/10 text-green-600 dark:text-green-400 text-sm font-medium flex items-center gap-2">
+              <Check className="w-4 h-4 shrink-0" />
+              Profile details saved successfully.
+            </div>
+          )}
+
+          <div className="flex justify-end pt-2">
+            <Button type="submit" disabled={isSaving} className="font-semibold">
+              {isSaving ? 'Saving Changes...' : 'Save Changes'}
+            </Button>
+          </div>
+        </form>
+      </CardContent>
+    </Card>
+  );
+}
+
+export default function Settings() {
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const { user, role, updateUser } = useAuth();
+  const reduceMotion = useReducedMotion();
+  const Wrapper = reduceMotion ? 'div' : motion.div;
+  const containerProps = reduceMotion ? {} : { variants: container, initial: 'hidden' as const, animate: 'show' as const };
+  const itemProps = reduceMotion ? {} : { variants: item };
+
+  // Active Tab: personal profile or credential approvals
+  const isApprover = isApproverUser(user, role);
+  const [activeTab, setActiveTab] = useState<'profile' | 'recovery'>('profile');
+
+  // Theme management synchronized with HTML element & localStorage
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    if (typeof window !== 'undefined') {
+      return (localStorage.getItem('theme') as 'light' | 'dark') || 
+        (document.documentElement.classList.contains('dark') ? 'dark' : 'light');
+    }
+    return 'light';
+  });
+
+  // Password Recovery Approvals State (for HODs, Management & Admins)
+  const [recoveryRequests, setRecoveryRequests] = useState<PasswordRecoveryRequestRecord[]>([]);
+  const [isLoadingRequests, setIsLoadingRequests] = useState(isApprover);
+  const [requestsError, setRequestsError] = useState('');
+  const [filterStatus, setFilterStatus] = useState<string>('all');
+
+  const [approvingId, setApprovingId] = useState<string | null>(null);
+  const [approvalNotes, setApprovalNotes] = useState('');
+  const [rejectingId, setRejectingId] = useState<string | null>(null);
+  const [rejectionReason, setRejectionReason] = useState('');
+  const [actionLoading, setActionLoading] = useState(false);
+  const [actionMessage, setActionMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  // Generated In-App Reset Link display (when outbound email is unconfigured)
+  const [generatedResetLink, setGeneratedResetLink] = useState<{
+    url: string;
+    campusId: string;
+    name?: string;
+  } | null>(null);
+  const [copiedLink, setCopiedLink] = useState(false);
+
+  const handleThemeChange = (newTheme: 'light' | 'dark') => {
+    setTheme(newTheme);
+    if (newTheme === 'dark') {
+      document.documentElement.classList.add('dark');
+      localStorage.setItem('theme', 'dark');
+    } else {
+      document.documentElement.classList.remove('dark');
+      localStorage.setItem('theme', 'light');
+    }
+  };
+
+  const invalidateRecoveryCaches = () => {
+    queryClient.invalidateQueries({ queryKey: ['password-reset-requests'] });
+    queryClient.invalidateQueries({ queryKey: ['layout', 'pending-recovery-count'] });
+    queryClient.invalidateQueries({ queryKey: ['layout', 'pending-recovery-requests'] });
   };
 
   const loadRecoveryRequests = useCallback(async () => {
@@ -156,8 +265,9 @@ export default function Settings() {
       } else {
         setRequestsError(res?.message || 'Failed to load recovery requests.');
       }
-    } catch (err: any) {
-      setRequestsError(err.message || 'Error fetching recovery requests.');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Error fetching recovery requests.';
+      setRequestsError(msg);
     } finally {
       setIsLoadingRequests(false);
     }
@@ -175,9 +285,10 @@ export default function Settings() {
           setRequestsError(res.message || 'Failed to load recovery requests.');
         }
       })
-      .catch((err: any) => {
+      .catch((err: unknown) => {
         if (!isCancelled) {
-          setRequestsError(err.message || 'Error fetching recovery requests.');
+          const msg = err instanceof Error ? err.message : 'Error fetching recovery requests.';
+          setRequestsError(msg);
         }
       })
       .finally(() => {
@@ -207,12 +318,14 @@ export default function Settings() {
             name: reqName
           });
         }
+        invalidateRecoveryCaches();
         await loadRecoveryRequests();
       } else {
         setActionMessage({ type: 'error', text: res?.message || 'Failed to approve recovery request.' });
       }
-    } catch (err: any) {
-      setActionMessage({ type: 'error', text: err.message || 'Error approving recovery request.' });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Error approving recovery request.';
+      setActionMessage({ type: 'error', text: msg });
     } finally {
       setActionLoading(false);
     }
@@ -227,12 +340,14 @@ export default function Settings() {
         setActionMessage({ type: 'success', text: res.message || 'Request rejected.' });
         setRejectingId(null);
         setRejectionReason('');
+        invalidateRecoveryCaches();
         await loadRecoveryRequests();
       } else {
         setActionMessage({ type: 'error', text: res?.message || 'Failed to reject recovery request.' });
       }
-    } catch (err: any) {
-      setActionMessage({ type: 'error', text: err.message || 'Error rejecting recovery request.' });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Error rejecting recovery request.';
+      setActionMessage({ type: 'error', text: msg });
     } finally {
       setActionLoading(false);
     }
@@ -246,9 +361,17 @@ export default function Settings() {
     }
   };
 
-  const pendingCount = recoveryRequests.filter(r => r.status === 'pending_approval').length;
-  const filteredRequests = recoveryRequests.filter(r => {
+  const pendingCount = recoveryRequests.filter(
+    (r) => r.status === 'pending_approval' || r.status === 'pending',
+  ).length;
+  const filteredRequests = recoveryRequests.filter((r) => {
     if (filterStatus === 'all') return true;
+    if (filterStatus === 'approved') {
+      return r.status === 'approved' || r.status === 'reset_link_sent' || r.status === 'completed';
+    }
+    if (filterStatus === 'pending_approval') {
+      return r.status === 'pending_approval' || r.status === 'pending';
+    }
     return r.status === filterStatus;
   });
 
@@ -359,19 +482,17 @@ export default function Settings() {
       {/* TAB 1: Personal Profile, Appearance & Security */}
       {activeTab === 'profile' && (
         <Wrapper
-          variants={container}
-          initial="hidden"
-          animate="show"
+          {...containerProps}
           className="grid gap-6 md:grid-cols-3"
         >
           {/* Left Column: Profile Card */}
-          <motion.div variants={item} className="md:col-span-1 space-y-6">
+          <Wrapper {...itemProps} className="md:col-span-1 space-y-6">
             <Card className="border-2 shadow-sm overflow-hidden">
               <div className="h-20 bg-gradient-to-r from-primary/20 via-primary/10 to-background border-b" />
               <CardContent className="pt-0 relative px-6 pb-6 text-center space-y-4">
                 <div className="relative -mt-12 inline-block">
                   <img
-                    src={user?.avatarUrl || `https://api.dicebear.com/9.x/toon-head/svg?seed=${encodeURIComponent(user?.name || 'User')}`}
+                    src={user?.avatarUrl || `https://api.dicebear.com/9.x/toon-head/svg?seed=${encodeURIComponent(user?.department || user?.name || 'User')}`}
                     alt="Avatar"
                     className="w-20 h-20 rounded-full object-cover border-4 border-background shadow-md bg-muted"
                   />
@@ -455,111 +576,17 @@ export default function Settings() {
                 </CardContent>
               </Card>
             )}
-          </motion.div>
+          </Wrapper>
 
           {/* Right Columns: Settings Forms */}
           <div className="md:col-span-2 space-y-6">
             {/* Section 1: Profile Information */}
-            <motion.div variants={item}>
-              <Card className="border-2 shadow-sm">
-                <CardHeader>
-                  <div className="flex items-center gap-2">
-                    <UserIcon className="w-5 h-5 text-primary" />
-                    <div>
-                      <CardTitle className="text-lg">Profile Information</CardTitle>
-                      <CardDescription>Update your personal contact details</CardDescription>
-                    </div>
-                  </div>
-                </CardHeader>
-                <CardContent>
-                  <form onSubmit={handleSaveProfile} className="space-y-4">
-                    <div className="grid gap-4 sm:grid-cols-2">
-                      <div className="space-y-2">
-                        <Label htmlFor="campusId" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                          Campus ID (Canonical)
-                        </Label>
-                        <div className="relative">
-                          <Input
-                            id="campusId"
-                            value={user?.campusId || ''}
-                            disabled
-                            className="bg-muted font-mono font-bold text-foreground cursor-not-allowed pr-8"
-                          />
-                          <Lock className="w-4 h-4 text-muted-foreground absolute right-2.5 top-1/2 -translate-y-1/2" />
-                        </div>
-                        <p className="text-[11px] text-muted-foreground">Managed by system administration</p>
-                      </div>
-
-                      <div className="space-y-2">
-                        <Label htmlFor="email" className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                          Official Email
-                        </Label>
-                        <div className="relative">
-                          <Input
-                            id="email"
-                            value={user?.email || ''}
-                            disabled
-                            className="bg-muted text-foreground cursor-not-allowed pr-8"
-                          />
-                          <Lock className="w-4 h-4 text-muted-foreground absolute right-2.5 top-1/2 -translate-y-1/2" />
-                        </div>
-                        <p className="text-[11px] text-muted-foreground">Institutional communication record</p>
-                      </div>
-                    </div>
-
-                    <div className="grid gap-4 sm:grid-cols-2">
-                      <div className="space-y-2">
-                        <Label htmlFor="name" className="text-xs font-semibold uppercase tracking-wider">
-                          Full Name
-                        </Label>
-                        <Input
-                          id="name"
-                          value={name}
-                          onChange={(e) => setName(e.target.value)}
-                          placeholder="Your full name"
-                          required
-                        />
-                      </div>
-
-                      <div className="space-y-2">
-                        <Label htmlFor="phone" className="text-xs font-semibold uppercase tracking-wider">
-                          Contact Phone
-                        </Label>
-                        <Input
-                          id="phone"
-                          type="tel"
-                          value={phone}
-                          onChange={(e) => setPhone(e.target.value)}
-                          placeholder="+91 98765 43210"
-                        />
-                      </div>
-                    </div>
-
-                    {saveError && (
-                      <div className="p-3 rounded-lg bg-destructive/10 text-destructive text-sm font-medium">
-                        {saveError}
-                      </div>
-                    )}
-
-                    {saveSuccess && (
-                      <div className="p-3 rounded-lg bg-green-500/10 text-green-600 dark:text-green-400 text-sm font-medium flex items-center gap-2">
-                        <Check className="w-4 h-4 shrink-0" />
-                        Profile details saved successfully.
-                      </div>
-                    )}
-
-                    <div className="flex justify-end pt-2">
-                      <Button type="submit" disabled={isSaving} className="font-semibold">
-                        {isSaving ? 'Saving Changes...' : 'Save Changes'}
-                      </Button>
-                    </div>
-                  </form>
-                </CardContent>
-              </Card>
-            </motion.div>
+            <Wrapper {...itemProps}>
+              <ProfileInformationForm key={user?.id || 'guest'} user={user} updateUser={updateUser} />
+            </Wrapper>
 
             {/* Section 2: Appearance & Theme */}
-            <motion.div variants={item}>
+            <Wrapper {...itemProps}>
               <Card className="border-2 shadow-sm">
                 <CardHeader>
                   <div className="flex items-center gap-2">
@@ -622,10 +649,10 @@ export default function Settings() {
                   </div>
                 </CardContent>
               </Card>
-            </motion.div>
+            </Wrapper>
 
             {/* Section 3: Credential & Security Policy */}
-            <motion.div variants={item}>
+            <Wrapper {...itemProps}>
               <Card className="border-2 shadow-sm">
                 <CardHeader>
                   <div className="flex items-center gap-2">
@@ -662,7 +689,7 @@ export default function Settings() {
                   </div>
                 </CardContent>
               </Card>
-            </motion.div>
+            </Wrapper>
           </div>
         </Wrapper>
       )}
@@ -772,7 +799,7 @@ export default function Settings() {
                               {req.targetUser?.role || 'user'}
                             </span>
                           </div>
-                          <p className="text-xs text-muted-foreground">{req.email}</p>
+                          <p className="text-xs text-muted-foreground">{req.maskedEmail || req.email}</p>
                         </div>
 
                         {/* Status Badge */}

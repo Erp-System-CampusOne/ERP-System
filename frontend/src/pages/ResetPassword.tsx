@@ -47,9 +47,9 @@ export default function ResetPassword() {
         if (!res.valid && mounted) {
           setTokenError(res.message || 'This password reset link is invalid or has expired.');
         }
-      } catch (err: any) {
+      } catch (err: unknown) {
         if (!mounted) return;
-        const msg = err.message || '';
+        const msg = err instanceof Error ? err.message : '';
         let userMsg = 'This password reset link is invalid or has expired.';
         try {
           const jsonMatch = msg.match(/\{[\s\S]*\}/);
@@ -108,8 +108,8 @@ export default function ResetPassword() {
       } else {
         setError(res?.message || 'Password reset could not be completed.');
       }
-    } catch (err: any) {
-      const msg = err.message || '';
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '';
       let userMsg = 'Password reset failed. The link may have expired or already been used.';
       try {
         const jsonMatch = msg.match(/\{[\s\S]*\}/);

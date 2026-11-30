@@ -1,14 +1,31 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode, useCallback } from 'react';
 
 import type { User, LoginUserInput } from '@/api/apiInterface';
-import { loginUser as apiLoginUser, getCurrentUser as apiGetCurrentUser, logoutUser as apiLogoutUser, setApiConfig } from '@/api/apiCall';
+import {
+  ApiProtocolError,
+  loginUser as apiLoginUser,
+  getCurrentUser as apiGetCurrentUser,
+  logoutUser as apiLogoutUser,
+  setApiConfig,
+} from '@/api/apiCall';
+
+function isUnauthorizedError(error: unknown): boolean {
+  if (error instanceof ApiProtocolError) {
+    return error.status === 401;
+  }
+  if (typeof error === 'object' && error !== null) {
+    const maybeErr = error as { status?: unknown; statusCode?: unknown };
+    return maybeErr.status === 401 || maybeErr.statusCode === 401;
+  }
+  return false;
+}
 
 interface AuthContextType {
   user: User | null;
   isLoading: boolean;
   isAuthenticated: boolean;
   login: (input: LoginUserInput) => Promise<User | undefined | void>;
-  logout: () => void;
+  logout: () => Promise<void>;
   role: string | undefined;
   updateUser: (updatedUser: Partial<User>) => void;
   refreshUser: () => Promise<void>;
@@ -47,12 +64,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (typeof window !== 'undefined') {
         localStorage.setItem(USER_KEY, JSON.stringify(data));
       }
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.warn('Failed to fetch current user', error);
       // Only invalidate session if the backend explicitly returned a 401 Unauthorized response
-      const errMsg = String(error?.message || '');
-      const is401 = errMsg.includes('401') || error?.status === 401 || error?.statusCode === 401;
-      if (is401) {
+      if (isUnauthorizedError(error)) {
         setUser(null);
         localStorage.removeItem(TOKEN_KEY);
         localStorage.removeItem(USER_KEY);
@@ -79,12 +94,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
         }
       })
-      .catch((error: any) => {
+      .catch((error: unknown) => {
         if (isCancelled) return;
         console.warn('Failed to fetch current user', error);
-        const errMsg = String(error?.message || '');
-        const is401 = errMsg.includes('401') || error?.status === 401 || error?.statusCode === 401;
-        if (is401) {
+        if (isUnauthorizedError(error)) {
           setUser(null);
           localStorage.removeItem(TOKEN_KEY);
           localStorage.removeItem(USER_KEY);

@@ -1,6 +1,6 @@
 import bcrypt from 'bcryptjs';
 import prisma from '../config/db';
-import { User, UserCredential } from '@prisma/client';
+import { Prisma, User, UserCredential } from '@prisma/client';
 import { revokeAllUserSessions } from './sessionService';
 
 export interface VerifyCredentialResult {
@@ -240,11 +240,14 @@ export async function verifyCredentials(
  */
 export async function updatePasswordSynchronized(
   userId: string,
-  newPlainPassword: string
+  newPlainPassword: string,
+  externalTx?: Prisma.TransactionClient,
+  revocationReason: string = 'password_change',
+  preHashedPassword?: string
 ): Promise<void> {
-  const hashedPassword = await bcrypt.hash(newPlainPassword, 10);
+  const hashedPassword = preHashedPassword || (await bcrypt.hash(newPlainPassword, 10));
 
-  await prisma.$transaction(async (tx) => {
+  const applyPasswordUpdate = async (tx: Prisma.TransactionClient) => {
     // 1. Update legacy User table
     await tx.user.update({
       where: { id: userId },
@@ -278,10 +281,15 @@ export async function updatePasswordSynchronized(
         lockedUntil: null
       }
     });
-  });
 
-  // Revoke all existing sessions for this user across devices
-  await revokeAllUserSessions(userId, 'password_change');
+    await revokeAllUserSessions(userId, revocationReason, tx);
+  };
+
+  if (externalTx) {
+    await applyPasswordUpdate(externalTx);
+  } else {
+    await prisma.$transaction(applyPasswordUpdate);
+  }
 }
 
 /**

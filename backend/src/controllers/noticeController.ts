@@ -2,16 +2,28 @@ import { Request, Response } from 'express';
 import prisma from '../config/db';
 import { NoticeTargetRole } from '@prisma/client';
 
+const VALID_NOTICE_TARGET_ROLES = new Set<string>(Object.values(NoticeTargetRole));
+
+function parseNoticeTargetRole(value: unknown): NoticeTargetRole | undefined {
+  if (typeof value !== 'string') return undefined;
+  return VALID_NOTICE_TARGET_ROLES.has(value) ? (value as NoticeTargetRole) : undefined;
+}
+
 export const getNotices = async (req: Request, res: Response) => {
   try {
     const { targetRole, department } = req.query;
     const and: any[] = [];
     
     if (targetRole) {
-      and.push({ OR: [
-        { targetRole: targetRole as NoticeTargetRole },
-        { targetRole: NoticeTargetRole.all }
-      ] });
+      const validRole = parseNoticeTargetRole(targetRole);
+      if (validRole && validRole !== NoticeTargetRole.all) {
+        and.push({ OR: [
+          { targetRole: validRole },
+          { targetRole: NoticeTargetRole.all }
+        ] });
+      } else {
+        and.push({ targetRole: NoticeTargetRole.all });
+      }
     }
     
     if (department) {
@@ -59,7 +71,7 @@ export const createNotice = async (req: Request, res: Response) => {
         title,
         content,
         category,
-        targetRole: (targetRole as NoticeTargetRole | undefined) || NoticeTargetRole.all,
+        targetRole: parseNoticeTargetRole(targetRole) || NoticeTargetRole.all,
         department,
         isUrgent,
         publishedBy: (req as any).user?.id
@@ -81,7 +93,7 @@ export const updateNotice = async (req: Request, res: Response) => {
         title,
         content,
         category,
-        targetRole: targetRole as NoticeTargetRole | undefined,
+        targetRole: targetRole !== undefined ? (parseNoticeTargetRole(targetRole) || NoticeTargetRole.all) : undefined,
         department,
         isUrgent
       }

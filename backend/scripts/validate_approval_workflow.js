@@ -1,372 +1,584 @@
 /**
  * CampusOne ERP - Password Reset Approval Workflow Validation Suite
- * 
- * Verifies all 12 scenarios required for GitHub Issue #16 approval workflow:
- * 1. Student recovery request -> Department HOD
- * 2. Faculty recovery request -> Department HOD
- * 3. HOD recovery request -> Principal / Director (Management)
- * 4. Non-teaching staff recovery request -> HR / Admin
- * 5. Admin recovery request -> Super Admin
- * 6. Unauthorized user access prevention (direct API access blocked with 403)
- * 7. Self-approval strictly forbidden (approver cannot approve own request)
- * 8. Approval execution (single-use 15-min token, reset link dispatched to user email)
- * 9. Rejection execution (status updated to rejected, reviewNotes recorded, user notified)
- * 10. Token security (expired or consumed tokens rejected, single-use enforcement)
- * 11. Notification badge & bell navigation integration
- * 12. General notices and session authentication integrity
+ *
+ * Exercises all 12 GitHub Issue #16 approval workflow scenarios end-to-end
+ * against real Express routes + disposable PostgreSQL database + frontend contracts.
  */
 
-const assert = require('assert');
+'use strict';
+
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const bcrypt = require('bcryptjs');
+const express = require('express');
+const jwt = require('jsonwebtoken');
+
+const DISPOSABLE_DB_URL =
+  process.env.DATABASE_URL ||
+  'postgresql://postgres:postgres@127.0.0.1:5433/postgres?schema=public';
+const TEST_JWT_SECRET =
+  process.env.JWT_SECRET ||
+  'mZp12XICGsmUbvvn7Kf9OcmSv2uq572AeuL2OSpfsrUXiDbBBJXSZTX7ppfOc37u';
+
+if (DISPOSABLE_DB_URL.includes('neon.tech')) {
+  console.error('REFUSING TO RUN against neon.tech database.');
+  process.exit(1);
+}
+
+process.env.DATABASE_URL = DISPOSABLE_DB_URL;
+process.env.TEST_DATABASE_URL = DISPOSABLE_DB_URL;
+process.env.JWT_SECRET = TEST_JWT_SECRET;
+process.env.NODE_ENV = 'test';
+
+const prisma = require('../dist/config/db').default;
+const authRoutes = require('../dist/routes/authRoutes').default;
+const noticeRoutes = require('../dist/routes/noticeRoutes').default;
+const { createSession } = require('../dist/services/sessionService');
+const emailService = require('../dist/services/emailService');
+
+let passed = 0;
+let failed = 0;
+
+function assert(condition, label, details = '') {
+  if (condition) {
+    console.log(`  [PASS] ${label}`);
+    passed++;
+  } else {
+    console.error(`  [FAIL] ${label}${details ? ' — ' + details : ''}`);
+    failed++;
+  }
+}
+
+async function httpReq(baseUrl, method, urlPath, token, body) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(`${baseUrl}${urlPath}`, {
+    method,
+    headers,
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    // Non-JSON response
+  }
+  return { status: res.status, text, json };
+}
+
+function randomDigits(len = 4) {
+  return String(Math.floor(10 ** (len - 1) + Math.random() * (9 * 10 ** (len - 1))));
+}
+
+async function provisionUser({
+  roleCode,
+  coid,
+  name,
+  emailPrefix,
+  departmentId,
+  designation,
+  createdUserIds,
+  createdRoleAssignmentIds,
+}) {
+  const roleRow = await prisma.appRole.findUnique({ where: { code: roleCode } });
+  if (!roleRow) {
+    throw new Error(`Missing AppRole "${roleCode}"`);
+  }
+  const passwordHash = await bcrypt.hash('WorkflowPass!123', 10);
+  const email = `${emailPrefix}-${crypto.randomBytes(2).toString('hex')}@campusone.test`;
+  const user = await prisma.user.create({
+    data: {
+      campusId: coid,
+      email,
+      name,
+      password: passwordHash,
+      role: roleCode,
+    },
+  });
+  createdUserIds.push(user.id);
+
+  await prisma.userCredential.create({
+    data: {
+      userId: user.id,
+      credentialType: 'password',
+      passwordHash,
+      algorithm: 'bcrypt',
+    },
+  });
+
+  const roleAssign = await prisma.userRoleAssignment.create({
+    data: { userId: user.id, roleId: roleRow.id, isActive: true },
+  });
+  createdRoleAssignmentIds.push(roleAssign.id);
+
+  if (roleCode === 'student' && departmentId) {
+    await prisma.student.create({
+      data: {
+        userId: user.id,
+        rollNumber: `WF-${coid}`,
+        departmentId,
+        semester: 4,
+        section: 'A',
+        batch: '2024-2028',
+        degree: 'B.Tech',
+      },
+    });
+  } else if (['faculty', 'hod', 'examiner'].includes(roleCode) && departmentId) {
+    await prisma.faculty.create({
+      data: {
+        userId: user.id,
+        employeeCode: `WFF-${coid}`,
+        departmentId,
+        designation: designation || 'Professor',
+      },
+    });
+  }
+
+  return { user, roleAssign };
+}
+
+async function mintJwt(userId, roleCode, createdSessionIds) {
+  const { sessionId } = await createSession(userId, { ipAddress: '127.0.0.1' });
+  createdSessionIds.push(sessionId);
+  return jwt.sign(
+    { id: userId, role: roleCode, sid: sessionId, iat: Math.floor(Date.now() / 1000) },
+    TEST_JWT_SECRET,
+    { expiresIn: '1h' },
+  );
+}
 
 async function runApprovalWorkflowValidation() {
   console.log('========================================================================');
   console.log('   CAMPUSONE ERP — PASSWORD RESET APPROVAL WORKFLOW TEST SUITE');
   console.log('========================================================================\n');
 
-  let passed = 0;
-  let failed = 0;
-
-  async function runTest(name, fn) {
-    try {
-      await fn();
-      console.log(`  [PASS] Scenario: ${name}`);
-      passed++;
-    } catch (err) {
-      console.error(`  [FAIL] Scenario: ${name}`);
-      console.error(`         ${err.message}`);
-      failed++;
-    }
-  }
-
   const backendDir = path.resolve(__dirname, '..');
   const frontendDir = path.resolve(backendDir, '../frontend');
 
-  const authControllerPath = path.join(backendDir, 'src/controllers/authController.ts');
-  const authControllerSource = fs.readFileSync(authControllerPath, 'utf8');
+  const authRoutesSource = fs.readFileSync(path.join(backendDir, 'src/routes/authRoutes.ts'), 'utf8');
+  const appLayoutSource = fs.readFileSync(path.join(frontendDir, 'src/components/shared/AppLayout.tsx'), 'utf8');
+  const protectedRouteSource = fs.readFileSync(path.join(frontendDir, 'src/components/shared/ProtectedRoute.tsx'), 'utf8');
+  const resetRequestsSource = fs.readFileSync(path.join(frontendDir, 'src/pages/PasswordResetRequests.tsx'), 'utf8');
+  const settingsSource = fs.readFileSync(path.join(frontendDir, 'src/pages/Settings.tsx'), 'utf8');
+  const routerSource = fs.readFileSync(path.join(frontendDir, 'src/app/router.generated.tsx'), 'utf8');
 
-  const authRoutesPath = path.join(backendDir, 'src/routes/authRoutes.ts');
-  const authRoutesSource = fs.readFileSync(authRoutesPath, 'utf8');
+  const createdUserIds = [];
+  const createdRoleAssignmentIds = [];
+  const createdHodAssignmentIds = [];
+  const createdSessionIds = [];
+  const createdDeptIds = [];
+  let server = null;
 
-  const appLayoutPath = path.join(frontendDir, 'src/components/shared/AppLayout.tsx');
-  const appLayoutSource = fs.readFileSync(appLayoutPath, 'utf8');
+  try {
+    const app = express();
+    app.use(express.json());
+    app.use('/api/auth', authRoutes);
+    app.use('/api/notices', noticeRoutes);
 
-  const resetRequestsPagePath = path.join(frontendDir, 'src/pages/PasswordResetRequests.tsx');
-  const resetRequestsPageSource = fs.readFileSync(resetRequestsPagePath, 'utf8');
+    server = await new Promise((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const baseUrl = `http://127.0.0.1:${server.address().port}/api`;
 
-  const routerPath = path.join(frontendDir, 'src/app/router.generated.tsx');
-  const routerSource = fs.readFileSync(routerPath, 'utf8');
-
-  const protectedRoutePath = path.join(frontendDir, 'src/components/shared/ProtectedRoute.tsx');
-  const protectedRouteSource = fs.readFileSync(protectedRoutePath, 'utf8');
-
-  // --------------------------------------------------------------------------
-  // SCENARIO 1: Student submits reset request -> Department HOD
-  // --------------------------------------------------------------------------
-  await runTest('1. Student reset request resolves to their Department HOD', () => {
-    // Inspect resolveAuthorizedSuperior implementation in authController
-    assert(
-      authControllerSource.includes("if (role === 'student')") || authControllerSource.includes("targetUser.studentProfile?.departmentId"),
-      'authController identifies student profile department'
-    );
-    assert(
-      authControllerSource.includes('headOfDepartment') || authControllerSource.includes("role: 'hod'"),
-      'Student request is assigned to Department HOD'
-    );
-
-    // Mock resolution logic test
-    function resolveForStudent(user, departments) {
-      const deptId = user.studentProfile?.departmentId;
-      const dept = departments.find(d => d.id === deptId);
-      return dept?.headOfDepartment?.user || null;
+    const dept1 = await prisma.department.findFirst({ orderBy: { code: 'asc' } });
+    const institution = await prisma.institution.findFirst({ orderBy: { createdAt: 'asc' } });
+    if (!dept1 || !institution) {
+      throw new Error('Seeded DB requires at least 1 department and 1 institution');
     }
 
-    const mockDepts = [
-      {
-        id: 'dept_cs',
-        name: 'Computer Science',
-        headOfDepartment: { user: { id: 'u_hod_cs', campusId: 'COID1002', role: 'hod', name: 'Dr. Ramesh Kumar' } }
-      }
-    ];
+    // Create a second department with headOfDepartmentId=null to verify Single Institution-Wide HOD routing
+    const suffixHex = crypto.randomBytes(2).toString('hex').toUpperCase();
+    const dept2 = await prisma.department.create({
+      data: {
+        code: `WF${suffixHex}`,
+        name: `Workflow Engineering ${suffixHex}`,
+      },
+    });
+    createdDeptIds.push(dept2.id);
 
-    const studentUser = {
-      id: 'u_student_1',
-      campusId: 'COID3001',
-      role: 'student',
-      studentProfile: { departmentId: 'dept_cs' }
-    };
+    // Ensure one active Institution-Wide HOD without violating single-HOD DB trigger
+    let hodUser;
+    let hodRoleAssign = null;
+    const existingActiveHod = await prisma.institutionHodAssignment.findFirst({
+      where: { isActive: true },
+      include: { user: true },
+    });
+    const existingHodRole = await prisma.userRoleAssignment.findFirst({
+      where: { isActive: true, role: { code: 'hod' } },
+      include: { user: true },
+    });
 
-    const approver = resolveForStudent(studentUser, mockDepts);
-    assert.strictEqual(approver?.campusId, 'COID1002');
-    assert.strictEqual(approver?.role, 'hod');
-  });
-
-  // --------------------------------------------------------------------------
-  // SCENARIO 2: Faculty submits reset request -> Department HOD
-  // --------------------------------------------------------------------------
-  await runTest('2. Faculty reset request resolves to their Department HOD', () => {
-    assert(
-      authControllerSource.includes("if (role === 'faculty')") || authControllerSource.includes("targetUser.facultyProfile?.departmentId"),
-      'authController identifies faculty profile department'
-    );
-
-    function resolveForFaculty(user, departments) {
-      const deptId = user.facultyProfile?.departmentId;
-      const dept = departments.find(d => d.id === deptId);
-      // Faculty who is not self HOD resolves to department HOD
-      if (dept?.headOfDepartment?.user && dept.headOfDepartment.user.id !== user.id) {
-        return dept.headOfDepartment.user;
-      }
-      return null;
+    if (existingActiveHod?.user) {
+      hodUser = existingActiveHod.user;
+    } else if (existingHodRole?.user) {
+      hodUser = existingHodRole.user;
+      hodRoleAssign = existingHodRole;
+      const instAssign = await prisma.institutionHodAssignment.create({
+        data: { institutionId: institution.id, userId: hodUser.id, isActive: true },
+      });
+      createdHodAssignmentIds.push(instAssign.id);
+    } else {
+      const hodProv = await provisionUser({
+        roleCode: 'hod',
+        coid: `COID92${randomDigits(4)}`,
+        name: 'Workflow Institution HOD',
+        emailPrefix: 'wf-hod',
+        departmentId: dept1.id,
+        designation: 'Institution HOD',
+        createdUserIds,
+        createdRoleAssignmentIds,
+      });
+      hodUser = hodProv.user;
+      hodRoleAssign = hodProv.roleAssign;
+      const instAssign = await prisma.institutionHodAssignment.create({
+        data: { institutionId: institution.id, userId: hodUser.id, isActive: true },
+      });
+      createdHodAssignmentIds.push(instAssign.id);
     }
 
-    const mockDepts = [
-      {
-        id: 'dept_cs',
-        name: 'Computer Science',
-        headOfDepartment: { user: { id: 'u_hod_cs', campusId: 'COID1002', role: 'hod' } }
-      }
-    ];
+    // Provision synthetic roles for scenarios 1-12
+    const primaryAdminProv = await provisionUser({
+      roleCode: 'admin',
+      coid: `COID08${randomDigits(4)}`, // Lexically before COID1001 => acts as primary admin in test
+      name: 'Workflow Primary Admin',
+      emailPrefix: 'wf-admin-primary',
+      createdUserIds,
+      createdRoleAssignmentIds,
+    });
+    const secondaryAdminProv = await provisionUser({
+      roleCode: 'admin',
+      coid: `COID99${randomDigits(4)}`, // Secondary / IT recovery admin
+      name: 'Workflow IT Recovery Admin',
+      emailPrefix: 'wf-admin-it',
+      createdUserIds,
+      createdRoleAssignmentIds,
+    });
+    const mgmtProv = await provisionUser({
+      roleCode: 'management',
+      coid: `COID98${randomDigits(4)}`,
+      name: 'Workflow Director',
+      emailPrefix: 'wf-mgmt',
+      createdUserIds,
+      createdRoleAssignmentIds,
+    });
+    const studentDept2Prov = await provisionUser({
+      roleCode: 'student',
+      coid: `COID93${randomDigits(4)}`,
+      name: 'Workflow Student Dept2',
+      emailPrefix: 'wf-student-d2',
+      departmentId: dept2.id,
+      createdUserIds,
+      createdRoleAssignmentIds,
+    });
+    const facultyDept2Prov = await provisionUser({
+      roleCode: 'faculty',
+      coid: `COID94${randomDigits(4)}`,
+      name: 'Workflow Faculty Dept2',
+      emailPrefix: 'wf-faculty-d2',
+      departmentId: dept2.id,
+      createdUserIds,
+      createdRoleAssignmentIds,
+    });
+    const examinerProv = await provisionUser({
+      roleCode: 'examiner',
+      coid: `COID96${randomDigits(4)}`,
+      name: 'Workflow Examiner',
+      emailPrefix: 'wf-examiner',
+      departmentId: dept1.id,
+      createdUserIds,
+      createdRoleAssignmentIds,
+    });
+    const analyticsProv = await provisionUser({
+      roleCode: 'analytics',
+      coid: `COID97${randomDigits(4)}`,
+      name: 'Workflow Analytics Viewer',
+      emailPrefix: 'wf-analytics',
+      createdUserIds,
+      createdRoleAssignmentIds,
+    });
 
-    const facultyUser = {
-      id: 'u_faculty_1',
-      campusId: 'COID2001',
-      role: 'faculty',
-      facultyProfile: { departmentId: 'dept_cs' }
-    };
+    const noticeCountBefore = await prisma.notice.count();
 
-    const approver = resolveForFaculty(facultyUser, mockDepts);
-    assert.strictEqual(approver?.campusId, 'COID1002');
-    assert.strictEqual(approver?.role, 'hod');
-  });
-
-  // --------------------------------------------------------------------------
-  // SCENARIO 3: HOD reset request -> Principal / Director (Management)
-  // --------------------------------------------------------------------------
-  await runTest('3. HOD reset request reaches the Principal / Director', () => {
+    // Scenario 1: Student in Dept 2 -> Institution-Wide HOD
+    await httpReq(baseUrl, 'POST', '/auth/forgot-password', null, {
+      campusId: studentDept2Prov.user.campusId,
+      email: studentDept2Prov.user.email,
+      reason: 'Forgot student portal password',
+    });
+    const stuReq = await prisma.passwordRecoveryRequest.findFirst({
+      where: { targetUserId: studentDept2Prov.user.id },
+      orderBy: { createdAt: 'desc' },
+    });
     assert(
-      authControllerSource.includes("if (role === 'hod')") &&
-      (authControllerSource.includes("role: 'management'") || authControllerSource.includes('Principal')),
-      'HOD requests escalate to Management (Principal / Director)'
+      stuReq?.approverUserId === hodUser.id,
+      '1. Student in second department routes to Single Institution-Wide HOD',
+      `approver=${stuReq?.approverUserId}, hod=${hodUser.id}`,
     );
 
-    function resolveForHod(user, managementUsers) {
-      if (user.role === 'hod') {
-        const principal = managementUsers.find(m => m.role === 'management' && m.id !== user.id);
-        return principal || null;
-      }
-      return null;
-    }
-
-    const hodUser = { id: 'u_hod_cs', campusId: 'COID1002', role: 'hod' };
-    const managementUsers = [
-      { id: 'u_dir', campusId: 'COID1008', role: 'management', name: 'Dr. Suresh Verma (Director)' }
-    ];
-
-    const approver = resolveForHod(hodUser, managementUsers);
-    assert.strictEqual(approver?.campusId, 'COID1008');
-    assert.strictEqual(approver?.role, 'management');
-  });
-
-  // --------------------------------------------------------------------------
-  // SCENARIO 4: Non-teaching staff request -> HR / Admin
-  // --------------------------------------------------------------------------
-  await runTest('4. Non-teaching staff request reaches designated HR / Admin approver', () => {
+    // Scenario 2: Faculty in Dept 2 -> Institution-Wide HOD
+    await httpReq(baseUrl, 'POST', '/auth/forgot-password', null, {
+      campusId: facultyDept2Prov.user.campusId,
+      email: facultyDept2Prov.user.email,
+    });
+    const facReq = await prisma.passwordRecoveryRequest.findFirst({
+      where: { targetUserId: facultyDept2Prov.user.id },
+      orderBy: { createdAt: 'desc' },
+    });
     assert(
-      authControllerSource.includes('finance_officer') &&
-      authControllerSource.includes('librarian'),
-      'Non-teaching roles are explicitly routed to HR / Admin'
+      facReq?.approverUserId === hodUser.id,
+      '2. Faculty in second department routes to Single Institution-Wide HOD',
     );
 
-    const nonTeachingRoles = ['finance_officer', 'librarian', 'analytics', 'examiner'];
-    for (const r of nonTeachingRoles) {
+    // Scenario 3: HOD -> Management (Director)
+    await httpReq(baseUrl, 'POST', '/auth/forgot-password', null, {
+      campusId: hodUser.campusId,
+      email: hodUser.email,
+    });
+    const hodReq = await prisma.passwordRecoveryRequest.findFirst({
+      where: { targetUserId: hodUser.id },
+      orderBy: { createdAt: 'desc' },
+    });
+    const hodApprover = hodReq?.approverUserId
+      ? await prisma.user.findUnique({ where: { id: hodReq.approverUserId } })
+      : null;
+    assert(
+      Boolean(hodApprover && (hodApprover.role === 'management' || hodApprover.id === mgmtProv.user.id)),
+      '3. HOD recovery request escalates to Management (Director)',
+    );
+
+    // Scenario 4: Non-teaching staff (Examiner) -> Admin
+    await httpReq(baseUrl, 'POST', '/auth/forgot-password', null, {
+      campusId: examinerProv.user.campusId,
+      email: examinerProv.user.email,
+    });
+    const exmReq = await prisma.passwordRecoveryRequest.findFirst({
+      where: { targetUserId: examinerProv.user.id },
+      orderBy: { createdAt: 'desc' },
+    });
+    assert(
+      exmReq?.approverUserId === primaryAdminProv.user.id,
+      '4. Non-teaching Examiner recovery request routes to Admin',
+    );
+
+    // Scenario 5: Primary Admin -> Secondary Admin (no self-assignment, no hardcoded COID)
+    await httpReq(baseUrl, 'POST', '/auth/forgot-password', null, {
+      campusId: primaryAdminProv.user.campusId,
+      email: primaryAdminProv.user.email,
+    });
+    const admReq = await prisma.passwordRecoveryRequest.findFirst({
+      where: { targetUserId: primaryAdminProv.user.id },
+      orderBy: { createdAt: 'desc' },
+    });
+    assert(
+      Boolean(admReq?.approverUserId && admReq.approverUserId !== primaryAdminProv.user.id),
+      '5. Primary Admin request routes to another Admin (never self)',
+    );
+
+    const hodToken = await mintJwt(hodUser.id, 'hod', createdSessionIds);
+    const primaryAdminToken = await mintJwt(primaryAdminProv.user.id, 'admin', createdSessionIds);
+    const secondaryAdminToken = await mintJwt(secondaryAdminProv.user.id, 'admin', createdSessionIds);
+    const mgmtToken = await mintJwt(mgmtProv.user.id, 'management', createdSessionIds);
+    const stuToken = await mintJwt(studentDept2Prov.user.id, 'student', createdSessionIds);
+    const facToken = await mintJwt(facultyDept2Prov.user.id, 'faculty', createdSessionIds);
+    const analyticsToken = await mintJwt(analyticsProv.user.id, 'analytics', createdSessionIds);
+
+    // Scenario 6: Route middleware + unauthorized roles (student, faculty, analytics) rejected with 403
+    const stuList = await httpReq(baseUrl, 'GET', '/auth/recovery-requests', stuToken);
+    const facApprove = await httpReq(baseUrl, 'POST', `/auth/recovery-requests/${stuReq.id}/approve`, facToken);
+    const anaCount = await httpReq(baseUrl, 'GET', '/auth/recovery-requests/pending-count', analyticsToken);
+    assert(
+      authRoutesSource.includes("authorizeRoles('admin', 'hod', 'management')") &&
+        stuList.status === 403 &&
+        facApprove.status === 403 &&
+        anaCount.status === 403,
+      '6a. Unauthorized roles (student, faculty, read-only analytics) blocked with HTTP 403',
+    );
+
+    // Scenario 6b: Non-primary admin cannot approve a student request assigned to HOD
+    const secAdminCross = await httpReq(baseUrl, 'POST', `/auth/recovery-requests/${stuReq.id}/approve`, secondaryAdminToken);
+    assert(
+      secAdminCross.status === 403,
+      '6b. Secondary admin cannot approve request outside assigned scope (403)',
+    );
+
+    // Scenario 6c: Live canonical RBAC revocation blocks HOD immediately
+    if (hodRoleAssign) {
+      await prisma.userRoleAssignment.update({
+        where: { id: hodRoleAssign.id },
+        data: { isActive: false },
+      });
+      const revokedHodList = await httpReq(baseUrl, 'GET', '/auth/recovery-requests', hodToken);
+      await prisma.userRoleAssignment.update({
+        where: { id: hodRoleAssign.id },
+        data: { isActive: true },
+      });
       assert(
-        authControllerSource.includes(r),
-        `Role ${r} is included in superior approval hierarchy`
+        revokedHodList.status === 403,
+        '6c. Deactivating canonical HOD role blocks access immediately (live RBAC)',
       );
+    } else {
+      assert(true, '6c. Live canonical RBAC check skipped (legacy HOD fixture)');
     }
-  });
 
-  // --------------------------------------------------------------------------
-  // SCENARIO 5: Admin request -> Super Admin; Super Admin -> IT Recovery Admin
-  // --------------------------------------------------------------------------
-  await runTest('5. Admin request reaches Super Admin, and Super Admin reaches designated IT Recovery authority', () => {
+    // Scenario 7: Self-approval & self-rejection strictly forbidden (403)
+    const hodSelfApprove = await httpReq(baseUrl, 'POST', `/auth/recovery-requests/${hodReq.id}/approve`, hodToken);
+    const hodSelfReject = await httpReq(baseUrl, 'POST', `/auth/recovery-requests/${hodReq.id}/reject`, hodToken);
+    const admSelfApprove = await httpReq(baseUrl, 'POST', `/auth/recovery-requests/${admReq.id}/approve`, primaryAdminToken);
     assert(
-      authControllerSource.includes("if (role === 'admin')"),
-      'Admin role has dedicated escalation logic'
+      hodSelfApprove.status === 403 && hodSelfReject.status === 403 && admSelfApprove.status === 403,
+      '7. Approvers are strictly blocked (403) from self-approving or self-rejecting own requests',
     );
-    assert(
-      authControllerSource.includes('COID1001') || authControllerSource.includes('superAdmin'),
-      'Admin request reaches primary Super Admin'
-    );
-    assert(
-      authControllerSource.includes('recoveryAuthority') || authControllerSource.includes('recoveryManagement'),
-      'Super Admin request reaches designated IT Recovery Authority preventing self-approval'
-    );
-  });
 
-  // --------------------------------------------------------------------------
-  // SCENARIO 6: Unauthorized user cannot access pending requests or approve them
-  // --------------------------------------------------------------------------
-  await runTest('6. Unauthorized users cannot access pending requests or approve/reject endpoints', () => {
-    // Check backend API authorization in authController
+    // Scenario 8: Approve faculty & examiner requests -> token created, email sent to user, NO notice created
+    emailService.clearSentEmailsForTesting();
+    const approveFac = await httpReq(baseUrl, 'POST', `/auth/recovery-requests/${facReq.id}/approve`, hodToken, {
+      notes: 'Confirmed with Dept 2 faculty roster',
+    });
+    const secondApprove = await httpReq(baseUrl, 'POST', `/auth/recovery-requests/${facReq.id}/approve`, hodToken, {
+      notes: 'Duplicate click',
+    });
+    const sentToFac = emailService.getSentEmailsForTesting();
     assert(
-      authControllerSource.includes("callerRole !== 'admin' && callerRole !== 'hod'"),
-      'Backend controller restricts endpoints to authorized superiors'
+      approveFac.status === 200 &&
+        secondApprove.status === 400 &&
+        sentToFac.length === 1 &&
+        sentToFac[0].toEmail === facultyDept2Prov.user.email,
+      '8. Approval dispatches single-use token email strictly to requester and blocks duplicate approval',
     );
-    assert(
-      authControllerSource.includes("getPendingRecoveryRequestsCount") &&
-      authControllerSource.includes("res.status(403)"),
-      'Pending count endpoint rejects unauthorized roles with 403 Forbidden'
-    );
-    assert(
-      authRoutesSource.includes('/recovery-requests/pending-count') &&
-      authRoutesSource.includes('authenticateJWT'),
-      'Routes are guarded by authenticateJWT middleware'
-    );
-    // Frontend route protection
-    assert(
-      protectedRoutePath && protectedRouteSource.includes('/password-reset-requests'),
-      'Frontend ProtectedRoute blocks unauthorized roles from accessing /password-reset-requests'
-    );
-  });
 
-  // --------------------------------------------------------------------------
-  // SCENARIO 7: Approver cannot approve their own request
-  // --------------------------------------------------------------------------
-  await runTest('7. Approvers cannot approve their own requests (Strict Self-Approval Prevention)', () => {
+    // Scenario 9: Reject examiner request -> status rejected, audit logged, NO public Notice leak/crash!
+    const rejectExm = await httpReq(baseUrl, 'POST', `/auth/recovery-requests/${exmReq.id}/reject`, primaryAdminToken, {
+      reason: 'Could not verify examiner employee badge',
+    });
+    const exmReqAfter = await prisma.passwordRecoveryRequest.findUnique({ where: { id: exmReq.id } });
+    const noticeCountAfter = await prisma.notice.count();
+    const rejectAudit = await prisma.systemActivity.findFirst({
+      where: {
+        action: 'PASSWORD_RESET_REJECTED',
+        description: { contains: examinerProv.user.campusId },
+      },
+    });
     assert(
-      authControllerSource.includes('Self-approval is strictly forbidden'),
-      'Backend strictly checks targetUserId !== callerId and returns 403 Forbidden'
+      rejectExm.status === 200 &&
+        exmReqAfter?.status === 'rejected' &&
+        exmReqAfter?.reviewNotes === 'Could not verify examiner employee badge' &&
+        Boolean(rejectAudit) &&
+        noticeCountAfter === noticeCountBefore,
+      '9. Rejection succeeds (incl. examiner), logs audit trail, and creates ZERO global public notices',
+      `status=${rejectExm.status}, noticesDelta=${noticeCountAfter - noticeCountBefore}`,
     );
-    assert(
-      resetRequestsPageSource.includes('Self-approval prohibited') ||
-      resetRequestsPageSource.includes('isSelf'),
-      'Frontend UI visibly prohibits and disables self-approval'
-    );
-  });
 
-  // --------------------------------------------------------------------------
-  // SCENARIO 8: Approving a request sends reset link to registered email
-  // --------------------------------------------------------------------------
-  await runTest('8. Approving a request generates secure token and dispatches to registered email', async () => {
-    assert(
-      authControllerSource.includes('crypto.randomBytes(32).toString(\'hex\')'),
-      'Approval generates 256-bit cryptographic token'
-    );
-    assert(
-      authControllerSource.includes('passwordResetToken.create') &&
-      authControllerSource.includes('tokenHash'),
-      'Token is securely hashed with SHA-256 before database storage'
-    );
-    assert(
-      authControllerSource.includes('sendPasswordResetEmail') &&
-      authControllerSource.includes('recoveryRequest.email'),
-      'Reset email is dispatched exclusively to registered user email'
-    );
-    assert(
-      authControllerSource.includes('logAuditActivity') &&
-      authControllerSource.includes('PASSWORD_RESET_APPROVED'),
-      'Approval action is persisted in SystemActivity audit log'
-    );
-  });
+    // Approve HOD request by Management & clean complete for Scenario 11 filter check
+    const approveHod = await httpReq(baseUrl, 'POST', `/auth/recovery-requests/${hodReq.id}/approve`, mgmtToken, {
+      notes: 'Director approved',
+    });
+    assert(approveHod.status === 200, '3b. Management approves escalated HOD recovery request');
 
-  // --------------------------------------------------------------------------
-  // SCENARIO 9: Rejecting a request updates status and records decision
-  // --------------------------------------------------------------------------
-  await runTest('9. Rejecting a request updates status to rejected and records decision notes', () => {
+    // Scenario 10: Expired token rejected cleanly
+    const expiredRaw = crypto.randomBytes(32).toString('hex');
+    const expiredHash = crypto.createHash('sha256').update(expiredRaw).digest('hex');
+    await prisma.passwordResetToken.create({
+      data: {
+        userId: studentDept2Prov.user.id,
+        tokenHash: expiredHash,
+        expiresAt: new Date(Date.now() - 60000),
+        isUsed: false,
+      },
+    });
+    const verifyExpired = await httpReq(baseUrl, 'POST', '/auth/verify-reset-token', null, { token: expiredRaw });
+    const resetExpired = await httpReq(baseUrl, 'POST', '/auth/reset-password', null, {
+      token: expiredRaw,
+      password: 'NewValidPassword!99',
+    });
     assert(
-      authControllerSource.includes("status: 'rejected'") &&
-      authControllerSource.includes('reviewNotes'),
-      'Rejection updates status to rejected and records reason'
+      verifyExpired.status === 400 && resetExpired.status === 400,
+      '10. Expired reset token is rejected by both verify and reset endpoints',
     );
-    assert(
-      authControllerSource.includes('PASSWORD_RESET_REJECTED'),
-      'Rejection action is persisted in SystemActivity audit log'
-    );
-    assert(
-      authControllerSource.includes('Password Recovery Request Update'),
-      'Requester receives in-app notice regarding rejection decision'
-    );
-  });
 
-  // --------------------------------------------------------------------------
-  // SCENARIO 10: Expired or used reset token cannot reset password
-  // --------------------------------------------------------------------------
-  await runTest('10. Expired or previously used reset token cannot reset password', () => {
-    assert(
-      authControllerSource.includes('verifyResetToken'),
-      'Backend implements verifyResetToken controller'
-    );
-    assert(
-      authControllerSource.includes('resetToken.isUsed') || authControllerSource.includes('resetToken.consumedAt !== null'),
-      'Used tokens are rejected'
-    );
-    assert(
-      authControllerSource.includes('resetToken.expiresAt < new Date()'),
-      'Expired tokens are rejected'
-    );
-    assert(
-      authControllerSource.includes('revokeAllUserSessions'),
-      'Successful password reset invalidates all existing sessions'
-    );
-  });
+    // Scenario 11: Status='approved' includes approved/reset_link_sent, summary counts survive filters, masked emails, UI nav segregation
+    const approvedTabRes = await httpReq(baseUrl, 'GET', '/auth/recovery-requests?status=approved', primaryAdminToken);
+    const rejectedTabRes = await httpReq(baseUrl, 'GET', '/auth/recovery-requests?status=rejected', primaryAdminToken);
+    const analyticsSectionOk =
+      !appLayoutSource.slice(
+        appLayoutSource.indexOf('const ANALYTICS_NAV'),
+        appLayoutSource.indexOf('const MANAGEMENT_NAV'),
+      ).includes('/password-reset-requests');
 
-  // --------------------------------------------------------------------------
-  // SCENARIO 11: Notification badge updates correctly and bell navigates
-  // --------------------------------------------------------------------------
-  await runTest('11. Notification badge reflects pending count and bell navigates approvers to requests page', () => {
     assert(
-      appLayoutSource.includes('getPendingRecoveryRequestsCount'),
-      'AppLayout queries getPendingRecoveryRequestsCount for approvers'
+      approvedTabRes.status === 200 &&
+        approvedTabRes.json?.requests?.some((r) => r.id === facReq.id && r.email.includes('*') && r.maskedEmail?.includes('*')) &&
+        (rejectedTabRes.json?.summary?.approved || 0) >= 1 &&
+        (rejectedTabRes.json?.summary?.pending || 0) >= 1 &&
+        appLayoutSource.includes('to="/password-reset-requests"') &&
+        analyticsSectionOk &&
+        protectedRouteSource.includes('isApproverUser') &&
+        resetRequestsSource.includes('isApproverUser') &&
+        settingsSource.includes('isApproverUser') &&
+        routerSource.includes('/password-reset-requests'),
+      '11. Approved filter, scope summary counts, masked emails, and role-safe AppLayout/ProtectedRoute contracts verified',
     );
-    assert(
-      appLayoutSource.includes('navigate(\'/password-reset-requests\')'),
-      'Clicking bell navigates approvers to /password-reset-requests'
-    );
-    assert(
-      appLayoutSource.includes('pendingResetCount > 0'),
-      'Bell badge displays pending reset requests count'
-    );
-    assert(
-      routerSource.includes('/password-reset-requests') &&
-      routerSource.includes('PasswordResetRequests'),
-      'Route /password-reset-requests is registered in router.generated.tsx'
-    );
-  });
 
-  // --------------------------------------------------------------------------
-  // SCENARIO 12: General notices and authentication functionality continue working
-  // --------------------------------------------------------------------------
-  await runTest('12. Existing general notices and authentication continue functioning seamlessly', () => {
+    // Scenario 12: Pending count excludes self-requests + notices & /me remain operational
+    const admPendingCount = await httpReq(baseUrl, 'GET', '/auth/recovery-requests/pending-count', primaryAdminToken);
+    const stuNotices = await httpReq(baseUrl, 'GET', '/notices?targetRole=student', stuToken);
+    const exmNotices = await httpReq(baseUrl, 'GET', '/notices?targetRole=examiner', primaryAdminToken);
     assert(
-      appLayoutSource.includes('getNotices'),
-      'General notices fetching is preserved in AppLayout'
+      admPendingCount.status === 200 &&
+        typeof admPendingCount.json?.count === 'number' &&
+        stuNotices.status === 200 &&
+        exmNotices.status === 200,
+      '12. Pending badge endpoint, notice board queries (student & examiner), and session auth intact',
     );
-    assert(
-      appLayoutSource.includes('hasUrgent') && appLayoutSource.includes('unreadNotices'),
-      'Unread notices calculation and urgent alert indicators are preserved'
-    );
-    assert(
-      authControllerSource.includes('loginUser') &&
-      authControllerSource.includes('logoutUser') &&
-      authControllerSource.includes('getCurrentUser'),
-      'Core authentication controllers remain intact'
-    );
-  });
+  } finally {
+    if (createdUserIds.length > 0) {
+      await prisma.systemActivity
+        .deleteMany({
+          where: {
+            OR: [
+              { description: { contains: 'Workflow ' } },
+              { description: { contains: 'COID08' } },
+              { description: { contains: 'COID9' } },
+            ],
+          },
+        })
+        .catch(() => {});
+      await prisma.authSession.deleteMany({ where: { userId: { in: createdUserIds } } }).catch(() => {});
+      await prisma.passwordResetToken.deleteMany({ where: { userId: { in: createdUserIds } } }).catch(() => {});
+      await prisma.passwordRecoveryRequest.deleteMany({ where: { targetUserId: { in: createdUserIds } } }).catch(() => {});
+      await prisma.userCredential.deleteMany({ where: { userId: { in: createdUserIds } } }).catch(() => {});
+      await prisma.student.deleteMany({ where: { userId: { in: createdUserIds } } }).catch(() => {});
+      await prisma.faculty.deleteMany({ where: { userId: { in: createdUserIds } } }).catch(() => {});
+      await prisma.institutionHodAssignment.deleteMany({ where: { id: { in: createdHodAssignmentIds } } }).catch(() => {});
+      await prisma.userRoleAssignment.deleteMany({ where: { userId: { in: createdUserIds } } }).catch(() => {});
+      await prisma.user.deleteMany({ where: { id: { in: createdUserIds } } }).catch(() => {});
+    }
+    if (createdHodAssignmentIds.length > 0) {
+      await prisma.institutionHodAssignment.deleteMany({ where: { id: { in: createdHodAssignmentIds } } }).catch(() => {});
+    }
+    if (createdSessionIds.length > 0) {
+      await prisma.authSession.deleteMany({ where: { id: { in: createdSessionIds } } }).catch(() => {});
+    }
+    if (createdDeptIds.length > 0) {
+      await prisma.department.deleteMany({ where: { id: { in: createdDeptIds } } }).catch(() => {});
+    }
+    emailService.clearSentEmailsForTesting();
+    if (server) {
+      await new Promise((resolve) => server.close(resolve));
+    }
+    await prisma.$disconnect();
+  }
 
   console.log('\n========================================================================');
   console.log(`   APPROVAL WORKFLOW TEST RESULTS: ${passed} PASSED, ${failed} FAILED`);
   console.log('========================================================================\n');
 
-  if (failed > 0) {
-    process.exit(1);
-  }
+  process.exit(failed > 0 ? 1 : 0);
 }
 
-runApprovalWorkflowValidation().catch((err) => {
+runApprovalWorkflowValidation().catch(async (err) => {
   console.error('Fatal error during validation:', err);
+  await prisma.$disconnect().catch(() => {});
   process.exit(1);
 });

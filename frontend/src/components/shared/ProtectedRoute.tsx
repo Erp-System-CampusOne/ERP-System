@@ -5,6 +5,7 @@ import { Loader2 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { AppLayout } from '@/components/shared/AppLayout';
 import { getDashboardPath } from '@/lib/dashboardRoutes';
+import { isApproverUser } from '@/lib/approver';
 
 interface ProtectedRouteProps {
   children: ReactNode;
@@ -50,9 +51,7 @@ export function ProtectedRoute({ children }: ProtectedRouteProps) {
   const isPasswordResetRequestsRoute = 
     location.pathname === '/password-reset-requests' || 
     location.pathname.startsWith('/password-reset-requests/');
-  const isApproverAuthorized = 
-    ['admin', 'hod', 'management', 'director', 'principal', 'super_admin'].includes(userRole) ||
-    userRoles.some((r: string) => ['admin', 'hod', 'management', 'director', 'principal', 'super_admin'].includes(r));
+  const isApproverAuthorized = isApproverUser(user, role);
 
   if (isPasswordResetRequestsRoute && !isApproverAuthorized) {
     return <Navigate to={getDashboardPath(userRole)} replace />;

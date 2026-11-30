@@ -73,8 +73,8 @@ export default function ForgotPassword() {
       } else {
         setError(res?.message || 'Password recovery request could not be completed.');
       }
-    } catch (err: any) {
-      const msg = err.message || '';
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '';
       let userMsg = 'Password recovery could not be processed. Please try again.';
       try {
         const jsonMatch = msg.match(/\{[\s\S]*\}/);
