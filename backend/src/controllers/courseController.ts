@@ -146,9 +146,9 @@ export const getCourseById = async (req: Request, res: Response) => {
       type: course.type,
       description: course.description,
       facultyId: course.facultyId,
-      facultyInstructor: course.faculty?.user.name ?? null,
-      facultyEmail: course.faculty?.user.email ?? null,
-      facultyDepartment: course.faculty?.department.name ?? null,
+      facultyInstructor: course.faculty?.user?.name ?? null,
+      facultyEmail: course.faculty?.user?.email ?? null,
+      facultyDepartment: course.faculty?.department?.name ?? null,
       facultyDesignation: course.faculty?.designation ?? null,
     });
   } catch (error) {

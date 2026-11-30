@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
+import { format } from 'date-fns';
 import {
   Calendar,
   MapPin,
@@ -44,7 +45,7 @@ const item = {
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const;
 type DayName = (typeof DAYS)[number];
 
-const PERIODS = [1, 2, 3, 4, 5, 6, 7];
+const BASE_PERIODS = [1, 2, 3, 4, 5, 6, 7, 8];
 
 const TIME_SLOTS: Record<number, string> = {
   1: '09:00 - 09:55',
@@ -55,7 +56,13 @@ const TIME_SLOTS: Record<number, string> = {
   6: '02:25 - 03:20',
   7: '03:20 - 04:15',
   8: '04:15 - 05:10',
+  9: '05:10 - 06:05',
+  10: '06:05 - 07:00',
 };
+
+function isDayName(value: string): value is DayName {
+  return (DAYS as readonly string[]).includes(value);
+}
 
 // ─── Class Details Modal ───────────────────────────────────────────────────
 
@@ -66,12 +73,12 @@ function ClassDetailsModal({
   entry: TimetableEntry | null;
   onClose: () => void;
 }) {
-  const { data: courseDetails } = useCourseDetails(entry?.courseId ?? null);
+  const { data: courseDetails, isLoading: isLoadingCourse } = useCourseDetails(entry?.courseId ?? null);
 
   return (
     <Dialog open={!!entry} onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="max-w-lg">
-        {entry ? (
+        {!entry ? null : (
           <>
             <DialogHeader>
               <div className="flex items-center gap-2 mb-1">
@@ -93,7 +100,7 @@ function ClassDetailsModal({
                 {entry.subjectName || entry.subjectCode}
               </DialogTitle>
               <DialogDescription>
-                Schedule & Room Assignment Details
+                Schedule &amp; Room Assignment Details
               </DialogDescription>
             </DialogHeader>
 
@@ -102,7 +109,7 @@ function ClassDetailsModal({
                 <div className="rounded-lg border bg-muted/30 p-3 space-y-1">
                   <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                     <Calendar className="w-3.5 h-3.5 text-primary" />
-                    <span>Day & Period</span>
+                    <span>Day &amp; Period</span>
                   </div>
                   <p className="text-sm font-semibold">
                     {entry.dayOfWeek}, Period {entry.period}
@@ -138,7 +145,12 @@ function ClassDetailsModal({
                 </div>
               </div>
 
-              {courseDetails?.description && (
+              {entry.courseId && isLoadingCourse ? (
+                <div className="rounded-lg border bg-muted/30 p-3 space-y-2 animate-pulse">
+                  <div className="h-3 w-28 bg-muted rounded" />
+                  <div className="h-3 w-full bg-muted rounded" />
+                </div>
+              ) : courseDetails?.description ? (
                 <div className="rounded-lg border bg-muted/30 p-3 space-y-1.5">
                   <div className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground uppercase tracking-wider">
                     <Info className="w-3.5 h-3.5 text-primary" />
@@ -148,7 +160,7 @@ function ClassDetailsModal({
                     {courseDetails.description}
                   </p>
                 </div>
-              )}
+              ) : null}
             </div>
 
             <div className="flex justify-end pt-2">
@@ -156,16 +168,6 @@ function ClassDetailsModal({
                 Close
               </Button>
             </div>
-          </>
-        ) : (
-          <>
-            <DialogHeader>
-              <DialogTitle className="font-display text-xl">Class Not Found</DialogTitle>
-              <DialogDescription>No details available for this class.</DialogDescription>
-            </DialogHeader>
-            <Button variant="outline" onClick={onClose} className="mt-2 w-fit">
-              Close
-            </Button>
           </>
         )}
       </DialogContent>
@@ -179,17 +181,26 @@ function TimetableCell({
   entry,
   day,
   period,
+  isToday,
+  reduceMotion,
   onSelect,
 }: {
   entry: TimetableEntry | null;
   day: string;
   period: number;
+  isToday: boolean;
+  reduceMotion: boolean | null;
   onSelect: (entry: TimetableEntry) => void;
 }) {
+  const CellWrapper = reduceMotion ? 'div' : motion.div;
+
   if (!entry) {
     return (
       <div
-        className="min-h-[58px] p-2 rounded-lg bg-muted/15 border border-dashed border-border/40 flex items-center justify-center transition-colors"
+        className={cn(
+          'min-h-[58px] p-2 rounded-lg border border-dashed flex items-center justify-center transition-colors',
+          isToday ? 'bg-primary/[0.04] border-primary/25' : 'bg-muted/15 border-border/40',
+        )}
         aria-hidden="true"
       >
         <span className="text-[10px] text-muted-foreground/30 font-mono">-</span>
@@ -205,15 +216,19 @@ function TimetableCell({
   }
 
   return (
-    <motion.div
+    <CellWrapper
       role="button"
       tabIndex={0}
-      aria-label={`Class ${entry.subjectCode}: ${entry.subjectName || ''}, ${day} Period ${period}, Room ${entry.roomNumber}`}
+      aria-label={`Class ${entry.subjectCode}: ${entry.subjectName || ''}, ${day} Period ${period}, Room ${entry.roomNumber || 'TBA'}`}
       onClick={() => onSelect(entry)}
       onKeyDown={handleKeyDown}
-      initial={{ opacity: 0, scale: 0.96 }}
-      animate={{ opacity: 1, scale: 1 }}
-      className="min-h-[58px] p-2 rounded-lg bg-primary/10 border-2 border-primary/30 hover:border-primary/60 hover:bg-primary/15 transition-all cursor-pointer group flex flex-col justify-between focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring select-none text-left"
+      {...(reduceMotion ? {} : { initial: { opacity: 0, scale: 0.96 }, animate: { opacity: 1, scale: 1 } })}
+      className={cn(
+        'min-h-[58px] p-2 rounded-lg border-2 transition-all cursor-pointer group flex flex-col justify-between focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring select-none text-left',
+        isToday
+          ? 'bg-primary/15 border-primary/50 hover:border-primary hover:bg-primary/20'
+          : 'bg-primary/10 border-primary/30 hover:border-primary/60 hover:bg-primary/15',
+      )}
     >
       <div>
         <p className="font-semibold text-xs text-foreground group-hover:text-primary transition-colors leading-tight">
@@ -226,7 +241,7 @@ function TimetableCell({
       <div className="flex items-center justify-between text-[10px] text-muted-foreground mt-1 pt-1 border-t border-primary/10">
         <span className="flex items-center gap-1 font-medium">
           <MapPin className="w-2.5 h-2.5 shrink-0 text-primary" />
-          {entry.roomNumber}
+          {entry.roomNumber || 'TBA'}
         </span>
         {entry.facultyName && (
           <span
@@ -237,7 +252,7 @@ function TimetableCell({
           </span>
         )}
       </div>
-    </motion.div>
+    </CellWrapper>
   );
 }
 
@@ -252,7 +267,7 @@ function TimetableSkeleton() {
           <div key={day} className="h-10 bg-muted/40 rounded-lg" />
         ))}
       </div>
-      {PERIODS.map((p) => (
+      {BASE_PERIODS.map((p) => (
         <div key={p} className="grid grid-cols-7 gap-2">
           <div className="h-[58px] bg-muted/30 rounded-lg" />
           {DAYS.map((d) => (
@@ -269,10 +284,23 @@ function TimetableSkeleton() {
 export default function StudentTimetable() {
   const reduceMotion = useReducedMotion();
   const Wrapper = reduceMotion ? 'div' : motion.div;
+  const MobileCardWrapper = reduceMotion ? 'div' : motion.div;
   const { data: timetable, isLoading, error, refetch } = useStudentTimetable();
 
+  const todayName = format(new Date(), 'EEEE');
+  const currentDay: DayName | null = isDayName(todayName) ? todayName : null;
+
   const [selectedEntry, setSelectedEntry] = useState<TimetableEntry | null>(null);
-  const [mobileDay, setMobileDay] = useState<DayName>('Monday');
+  const [mobileDay, setMobileDay] = useState<DayName>(() => currentDay ?? 'Monday');
+
+  const periods = useMemo(() => {
+    const maxEntryPeriod = (timetable?.entries || []).reduce(
+      (max, e) => Math.max(max, Number(e.period) || 0),
+      0,
+    );
+    const maxPeriod = Math.max(8, Math.min(10, maxEntryPeriod));
+    return Array.from({ length: maxPeriod }, (_, idx) => idx + 1);
+  }, [timetable]);
 
   const timetableMap = useMemo(() => {
     if (!timetable?.entries) return {};
@@ -292,14 +320,16 @@ export default function StudentTimetable() {
   }, [timetable, mobileDay]);
 
   const totalClasses = timetable?.entries?.length ?? 0;
+  const motionContainerProps = reduceMotion ? {} : { variants: container, initial: 'hidden', animate: 'show' };
+  const motionItemProps = reduceMotion ? {} : { variants: item };
 
   return (
     <div className="min-h-screen bg-background pb-12">
       {/* Header banner */}
       <div className="border-b-2 border-border/60 bg-gradient-to-r from-primary/5 via-background to-background">
         <div className="mx-auto max-w-7xl px-4 py-6 md:px-6">
-          <Wrapper variants={container} initial="hidden" animate="show">
-            <Wrapper variants={item}>
+          <Wrapper {...motionContainerProps}>
+            <Wrapper {...motionItemProps}>
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
                 <div>
                   <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight">
@@ -392,6 +422,7 @@ export default function StudentTimetable() {
                 {DAYS.map((day) => {
                   const dayHasClasses = timetable?.entries?.some((e) => e.dayOfWeek === day);
                   const isSelected = mobileDay === day;
+                  const isToday = currentDay === day;
                   return (
                     <button
                       key={day}
@@ -401,10 +432,17 @@ export default function StudentTimetable() {
                         'px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-all flex items-center gap-1.5',
                         isSelected
                           ? 'bg-primary text-primary-foreground shadow-sm'
+                          : isToday
+                          ? 'bg-primary/10 text-primary border border-primary/30'
                           : 'bg-muted/60 text-muted-foreground hover:bg-muted',
                       )}
                     >
                       <span>{day.slice(0, 3)}</span>
+                      {isToday && (
+                        <span className={cn('text-[9px] uppercase font-bold', isSelected ? 'text-primary-foreground/90' : 'text-primary')}>
+                          Today
+                        </span>
+                      )}
                       {dayHasClasses && (
                         <span
                           className={cn(
@@ -423,7 +461,14 @@ export default function StudentTimetable() {
               {/* Mobile list view */}
               <div className="sm:hidden space-y-3">
                 <div className="flex items-center justify-between pb-1 border-b">
-                  <h3 className="font-semibold text-sm">{mobileDay}</h3>
+                  <div className="flex items-center gap-2">
+                    <h3 className="font-semibold text-sm">{mobileDay}</h3>
+                    {currentDay === mobileDay && (
+                      <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-primary/10 text-primary">
+                        Today
+                      </span>
+                    )}
+                  </div>
                   <span className="text-xs text-muted-foreground">
                     {mobileEntries.length} {mobileEntries.length === 1 ? 'class' : 'classes'}
                   </span>
@@ -434,12 +479,12 @@ export default function StudentTimetable() {
                   </div>
                 ) : (
                   mobileEntries.map((entry) => (
-                    <motion.div
+                    <MobileCardWrapper
                       key={entry.id || `${entry.dayOfWeek}-${entry.period}`}
                       role="button"
                       tabIndex={0}
                       onClick={() => setSelectedEntry(entry)}
-                      onKeyDown={(e) => {
+                      onKeyDown={(e: React.KeyboardEvent) => {
                         if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault();
                           setSelectedEntry(entry);
@@ -468,7 +513,7 @@ export default function StudentTimetable() {
                       <div className="flex items-center justify-between text-xs text-muted-foreground pt-1 border-t border-primary/10">
                         <span className="flex items-center gap-1">
                           <MapPin className="w-3 h-3 text-primary shrink-0" />
-                          {entry.roomNumber}
+                          {entry.roomNumber || 'TBA'}
                         </span>
                         {entry.facultyName && (
                           <span className="flex items-center gap-1">
@@ -477,7 +522,7 @@ export default function StudentTimetable() {
                           </span>
                         )}
                       </div>
-                    </motion.div>
+                    </MobileCardWrapper>
                   ))
                 )}
               </div>
@@ -490,19 +535,32 @@ export default function StudentTimetable() {
                     <div className="p-2 text-center rounded-lg bg-muted/40 flex items-center justify-center">
                       <span className="text-xs font-semibold text-muted-foreground">Period</span>
                     </div>
-                    {DAYS.map((day) => (
-                      <div
-                        key={day}
-                        className="text-center p-2 bg-muted/30 rounded-lg border border-border/40"
-                      >
-                        <span className="font-semibold text-xs text-foreground">{day}</span>
-                      </div>
-                    ))}
+                    {DAYS.map((day) => {
+                      const isToday = currentDay === day;
+                      return (
+                        <div
+                          key={day}
+                          className={cn(
+                            'text-center p-2 rounded-lg border flex items-center justify-center gap-1.5',
+                            isToday
+                              ? 'bg-primary/10 border-primary text-primary font-bold'
+                              : 'bg-muted/30 border-border/40 text-foreground font-semibold',
+                          )}
+                        >
+                          <span className="text-xs">{day}</span>
+                          {isToday && (
+                            <span className="px-1.5 py-0.2 rounded text-[9px] uppercase font-bold bg-primary text-primary-foreground">
+                              Today
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
 
                   {/* Period rows */}
                   <div className="space-y-2">
-                    {PERIODS.map((period) => (
+                    {periods.map((period) => (
                       <div key={period} className="grid grid-cols-7 gap-2 items-stretch">
                         {/* Period label column */}
                         <div className="flex flex-col items-center justify-center p-1.5 bg-muted/20 rounded-lg border border-border/30 min-h-[58px]">
@@ -521,6 +579,8 @@ export default function StudentTimetable() {
                             entry={timetableMap[`${day}-${period}`] || null}
                             day={day}
                             period={period}
+                            isToday={currentDay === day}
+                            reduceMotion={reduceMotion}
                             onSelect={(entry) => setSelectedEntry(entry)}
                           />
                         ))}

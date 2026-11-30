@@ -88,11 +88,14 @@ function NA({ label }: { label: string }) {
 function CourseCard({
   course,
   onSelect,
+  reduceMotion,
 }: {
   course: Course;
   onSelect: (course: Course, triggerEl: HTMLElement) => void;
+  reduceMotion: boolean | null;
 }) {
   const cardRef = React.useRef<HTMLDivElement>(null);
+  const CardWrapper = reduceMotion ? 'div' : motion.div;
   const courseType = getCourseType(course.type);
   const TypeIcon = courseType ? typeIcons[courseType] : BookOpen;
   const colorClass = courseType ? typeColors[courseType] : 'bg-blue-500';
@@ -113,7 +116,7 @@ function CourseCard({
   }
 
   return (
-    <motion.div variants={item}>
+    <CardWrapper {...(reduceMotion ? {} : { variants: item })}>
       <Card
         ref={cardRef}
         id={`course-card-${course.id}`}
@@ -164,7 +167,7 @@ function CourseCard({
           )}
         </CardContent>
       </Card>
-    </motion.div>
+    </CardWrapper>
   );
 }
 
@@ -216,7 +219,7 @@ function CourseInfoModal({
   onClose: () => void;
   triggerRef: React.RefObject<HTMLElement | null>;
 }) {
-  const { data: course, isLoading, error } = useCourseDetails(courseId);
+  const { data: course, isLoading, error, refetch } = useCourseDetails(courseId);
 
   const courseType = getCourseType(course?.type);
   const TypeIcon = courseType ? typeIcons[courseType] : BookOpen;
@@ -233,7 +236,7 @@ function CourseInfoModal({
           }
         }}
       >
-        {isLoading ? (
+        {!courseId ? null : isLoading ? (
           <>
             <DialogHeader>
               <DialogTitle className="font-display text-xl">
@@ -256,9 +259,14 @@ function CourseInfoModal({
                 Unable to retrieve course information. Please try again.
               </DialogDescription>
             </DialogHeader>
-            <Button variant="outline" onClick={onClose} className="mt-2 w-fit">
-              Close
-            </Button>
+            <div className="flex items-center gap-2 mt-2">
+              <Button variant="default" onClick={() => refetch()}>
+                Retry
+              </Button>
+              <Button variant="outline" onClick={onClose}>
+                Close
+              </Button>
+            </div>
           </>
         ) : course ? (
           <>
@@ -463,13 +471,16 @@ export default function StudentCourses() {
     setSelectedCourseId(course.id);
   };
 
+  const motionContainerProps = reduceMotion ? {} : { variants: container, initial: 'hidden', animate: 'show' };
+  const motionItemProps = reduceMotion ? {} : { variants: item };
+
   return (
     <div className="min-h-screen bg-background">
       {/* Page header */}
       <div className="border-b-2 border-border/60 bg-gradient-to-r from-primary/5 via-background to-background">
         <div className="mx-auto max-w-7xl px-4 py-8 md:px-6">
-          <Wrapper variants={container} initial="hidden" animate="show">
-            <Wrapper variants={item}>
+          <Wrapper {...motionContainerProps}>
+            <Wrapper {...motionItemProps}>
               <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
                 <div>
                   <h1 className="font-display text-3xl font-bold tracking-tight">My Courses</h1>
@@ -481,7 +492,7 @@ export default function StudentCourses() {
             </Wrapper>
 
             {/* Stats strip */}
-            <Wrapper variants={item}>
+            <Wrapper {...motionItemProps}>
               <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4 mt-6">
                 <Card className="border-2 border-border/60 bg-card">
                   <CardContent className="p-5">
@@ -557,15 +568,19 @@ export default function StudentCourses() {
             </CardContent>
           </Card>
         ) : (
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <Wrapper
+            {...(reduceMotion ? {} : { variants: container, initial: 'hidden', animate: 'show' })}
+            className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3"
+          >
             {courses?.map((course: Course) => (
               <CourseCard
                 key={course.id}
                 course={course}
                 onSelect={handleSelectCourse}
+                reduceMotion={reduceMotion}
               />
             ))}
-          </div>
+          </Wrapper>
         )}
       </div>
 
